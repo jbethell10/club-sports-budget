@@ -10,6 +10,15 @@ CREATE TABLE IF NOT EXISTS accounts (
     name TEXT NOT NULL
 );
 
+-- Role decides what a person may do. The account always comes from the user row, never from the request.
+CREATE TABLE IF NOT EXISTS users (
+    id         INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    name       TEXT NOT NULL,
+    role       TEXT NOT NULL CHECK (role IN ('president', 'financial_officer', 'advisor', 'member')),
+    token_hash TEXT NOT NULL UNIQUE
+);
+
 CREATE TABLE IF NOT EXISTS categories (
     id         INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES accounts(id),

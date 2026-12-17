@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Club Sports Budget</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --ink:#1d1d1b; --mute:#6b6b66; --line:#e4e4df; --red:#b3261e; --green:#1e7a46; --accent:#8c1515; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 -apple-system, system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; gap:16px; padding:12px 24px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; }
+  header .who { margin-left:auto; color:var(--mute); }
+  main { max-width:1000px; margin:24px auto; padding:0 24px; }
+  nav { display:flex; gap:4px; margin-bottom:16px; }
+  nav button { border:1px solid var(--line); background:var(--card); padding:6px 14px; border-radius:6px; cursor:pointer; font:inherit; }
+  nav button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:16px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { color:var(--mute); font-weight:500; font-size:12px; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .over { color:var(--red); font-weight:600; }
+  .good { color:var(--green); }
+  .bar { height:6px; background:var(--line); border-radius:3px; min-width:80px; }
+  .bar i { display:block; height:100%; border-radius:3px; background:var(--green); }
+  .bar i.over { background:var(--red); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+  input, select, button.act { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  button.act { cursor:pointer; }
+  button.act:hover { border-color:var(--ink); }
+  input.amt { width:90px; text-align:right; }
+  .msg { padding:8px 12px; border-radius:6px; margin-bottom:12px; background:#eef3ff; }
+  .msg.err { background:#fdecea; color:var(--red); }
+  .mute { color:var(--mute); }
+  .tag { font-size:11px; padding:1px 6px; border-radius:10px; background:var(--line); color:var(--mute); }
+  .tag.warn { background:#fff1d6; color:#8a5a00; }
+  a.link { color:var(--accent); cursor:pointer; text-decoration:underline; }
+  #login { max-width:480px; margin:80px auto; }
+  #login input { width:100%; margin:8px 0; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+// Everything from the server is untrusted text (descriptions come from CSVs), so we never use
+// innerHTML. h() builds nodes and sets text with textContent.
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (v === true) el.setAttribute(k, "");
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null) el.append(kid.nodeType ? kid : document.createTextNode(kid));
+  return el;
+};
+const usd = c => (c < 0 ? "-" : "") + "$" + (Math.abs(c) / 100).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const state = { token: localStorage.getItem("token"), me: null, meta: null, tab: "budget", semester: null,
+                filter: { category: "", uncategorized: false }, msg: null };
+
+async function api(path, opts = {}) {
+  const res = await fetch("/api" + path, { ...opts,
+    headers: { "Authorization": "Bearer " + state.token, "Content-Type": "application/json" },
+    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  if (res.status === 401) { localStorage.removeItem("token"); state.token = null; state.me = null; render(); throw new Error("signed out"); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail));
+  return data;
+}
+const say = (text, err = false) => { state.msg = { text, err }; render(); };
+const attempt = async fn => { try { await fn(); } catch (e) { say(e.message, true); } };
+
+async function load() {
+  state.me = await api("/me");
+  state.meta = await api("/meta");
+  if (!state.semester) state.semester = state.meta.semesters.at(-1) || null;
+  render();
+}
+
+function loginView() {
+  const input = h("input", { placeholder: "Paste your token", type: "password" });
+  return h("div", { id: "login", class: "card" },
+    h("h2", {}, "Club Sports Budget"),
+    h("p", { class: "mute" }, "Paste a token from .dev/tokens.json (made by scripts/seed_demo.py)."),
+    input,
+    h("button", { class: "act", onclick: () => { state.token = input.value.trim(); localStorage.setItem("token", state.token);
+      state.msg = null; attempt(load); } }, "Sign in"),
+    state.msg ? h("div", { class: "msg err" }, state.msg.text) : null);
+}
+
+async function budgetView() {
+  const s = await api("/summary?semester=" + state.semester);
+  const w = state.me.can_write;
+  const sections = ["income", "expense"].map(kind => {
+    const lines = s.lines.filter(l => l.kind === kind);
+    const totalB = lines.reduce((a, l) => a + l.budget_cents, 0), totalA = lines.reduce((a, l) => a + l.actual_cents, 0);
+    return h("div", { class: "card" },
+      h("h3", {}, kind === "income" ? "Income" : "Expenses"),
+      h("table", {},
+        h("tr", {}, h("th", {}, "Category"), h("th", { class: "num" }, "Budget"), h("th", { class: "num" }, "Actual"),
+          h("th", { class: "num" }, "Left"), h("th", {}, ""), h("th", {}, "Rows")),
+        lines.map(l => {
+          const pct = l.budget_cents ? Math.min(100, l.actual_cents / l.budget_cents * 100) : (l.actual_cents ? 100 : 0);
+          const box = w ? h("input", { class: "amt", value: (l.budget_cents / 100).toFixed(2),
+            onchange: e => attempt(async () => {
+              const cents = Math.round(parseFloat(e.target.value) * 100);
+              if (!Number.isFinite(cents) || cents < 0) throw new Error("budget must be a non-negative number");
+              await api("/budgets", { method: "PUT", body: { semester: state.semester, category: l.category, amount_cents: cents } });
+              say(`Budget for ${l.category} set to ${usd(cents)}.`); }) }) : usd(l.budget_cents);
+          return h("tr", {}, h("td", {}, l.category), h("td", { class: "num" }, box), h("td", { class: "num" }, usd(l.actual_cents)),
+            h("td", { class: "num " + (l.over_budget ? "over" : "") }, usd(l.remaining_cents)),
+            h("td", {}, h("div", { class: "bar" }, h("i", { class: l.over_budget ? "over" : "", style: `width:${pct}%` }))),
+            h("td", {}, l.txn_ids.length ? h("a", { class: "link", onclick: () => { state.tab = "txns";
+              state.filter = { category: l.category, uncategorized: false }; render(); } }, l.txn_ids.length + " txns") : "-"));
+        }),
+        h("tr", {}, h("th", {}, "Total"), h("th", { class: "num" }, usd(totalB)), h("th", { class: "num" }, usd(totalA)),
+          h("th", { class: "num" }, usd(totalB - totalA)), h("th", {}, ""), h("th", {}, ""))));
+  });
+  const unc = s.uncategorized_txn_ids.length;
+  return [
+    h("div", { class: "card" }, h("div", { class: "row" },
+      h("div", {}, h("div", { class: "mute" }, "Income so far"), h("b", {}, usd(s.income_actual_cents))),
+      h("div", {}, h("div", { class: "mute" }, "Spent so far"), h("b", {}, usd(s.expense_actual_cents))),
+      h("div", {}, h("div", { class: "mute" }, "Net"), h("b", { class: s.net_cents < 0 ? "over" : "good" }, usd(s.net_cents))),
+      unc ? h("div", {}, h("span", { class: "tag warn" }, `${unc} uncategorized (${usd(s.uncategorized_net_cents)})`), " ",
+        h("a", { class: "link", onclick: () => { state.tab = "txns"; state.filter = { category: "", uncategorized: true }; render(); } }, "review")) : null)),
+    ...sections];
+}
+
+async function txnView() {
+  const f = state.filter, w = state.me.can_write;
+  const q = new URLSearchParams({ semester: state.semester });
+  if (f.category) q.set("category", f.category);
+  if (f.uncategorized) q.set("uncategorized", "true");
+  const rows = await api("/transactions?" + q);
+  const catSel = h("select", { onchange: e => { f.category = e.target.value; render(); } },
+    h("option", { value: "" }, "All categories"),
+    state.meta.categories.map(c => h("option", { value: c.name, selected: c.name === f.category }, c.name)));
+  const unc = h("input", { type: "checkbox", checked: f.uncategorized, onchange: e => { f.uncategorized = e.target.checked; render(); } });
+  const date = h("input", { type: "date" }), desc = h("input", { placeholder: "Description" }), amt = h("input", { class: "amt", placeholder: "-45.00" });
+  const fmt = h("select", {}, h("option", { value: "grant_stanford" }, "Grant Stanford CSV"), h("option", { value: "venmo" }, "Venmo CSV"));
+  const file = h("input", { type: "file", accept: ".csv" });
+  const tools = w ? h("div", { class: "card" },
+    h("div", { class: "row" }, h("b", {}, "Add"), date, desc, amt, h("span", { class: "mute" }, "negative = money out"),
+      h("button", { class: "act", onclick: () => attempt(async () => {
+        const cents = Math.round(parseFloat(amt.value) * 100);
+        if (!date.value || !desc.value.trim() || !Number.isFinite(cents)) throw new Error("date, description and a numeric amount are required");
+        await api("/transactions", { method: "POST", body: { posted_on: date.value, amount_cents: cents, description: desc.value.trim(), source: "manual" } });
+        say("Transaction added."); }) }, "Add")),
+    h("div", { class: "row" }, h("b", {}, "Import"), fmt, file,
+      h("button", { class: "act", onclick: () => attempt(async () => {
+        if (!file.files[0]) throw new Error("choose a CSV file first");
+        const r = await api("/import", { method: "POST", body: { format: fmt.value, csv_text: await file.files[0].text() } });
+        say(`Imported ${r.added}, skipped ${r.duplicates} duplicates` + (r.errors.length ? `, ${r.errors.length} bad rows: ${r.errors.slice(0, 3).join("; ")}` : "."), r.errors.length > 0); }) }, "Import"))) : null;
+  return [tools,
+    h("div", { class: "card" },
+      h("div", { class: "row" }, catSel, h("label", {}, unc, " uncategorized only"), h("span", { class: "mute" }, rows.length + " rows")),
+      h("table", {},
+        h("tr", {}, ["#", "Date", "Description", "Who", "Amount", "Category", ""].map((t, i) => h("th", { class: i === 4 ? "num" : "" }, t))),
+        rows.map(r => h("tr", {}, h("td", { class: "mute" }, r.id), h("td", {}, r.posted_on),
+          h("td", {}, r.description, r.reverses_id ? h("span", { class: "tag" }, "reversal of #" + r.reverses_id) : null),
+          h("td", { class: "mute" }, r.counterparty), h("td", { class: "num" }, usd(r.amount_cents)),
+          h("td", {}, w ? h("select", { onchange: e => attempt(async () => {
+              await api(`/transactions/${r.id}/label`, { method: "POST", body: { category: e.target.value || null } });
+              say(`#${r.id} moved to ${e.target.value || "uncategorized"}.`); }) },
+            h("option", { value: "" }, "(none)"), state.meta.categories.map(c => h("option", { value: c.name, selected: c.name === r.category }, c.name)))
+            : (r.category || h("span", { class: "tag warn" }, "uncategorized"))),
+          h("td", {}, w && !r.reverses_id ? h("button", { class: "act", onclick: () => {
+            const reason = prompt("Reason for reversing #" + r.id + "?"); if (reason) attempt(async () => {
+              await api(`/transactions/${r.id}/reverse`, { method: "POST", body: { reason } }); say(`#${r.id} reversed.`); }); } }, "Reverse") : null)))))];
+}
+
+async function eventsView() {
+  const ev = await api("/events-summary"), names = Object.keys(ev);
+  return h("div", { class: "card" }, h("h3", {}, "Spend per event"),
+    names.length ? h("table", {}, h("tr", {}, h("th", {}, "Event"), h("th", { class: "num" }, "Net"), h("th", {}, "Rows")),
+      names.map(n => h("tr", {}, h("td", {}, n), h("td", { class: "num" }, usd(ev[n].net_cents)), h("td", { class: "mute" }, "#" + ev[n].txn_ids.join(", #")))))
+      : h("p", { class: "mute" }, "No transactions are tagged with an event yet. Event tagging comes with the agent (milestone 3)."));
+}
+
+async function render() {
+  const app = document.getElementById("app");
+  if (!state.token) { app.replaceChildren(loginView()); return; }
+  if (!state.me) { return attempt(load); }
+  const views = { budget: budgetView, txns: txnView, events: eventsView };
+  let body;
+  try { body = await views[state.tab](); } catch (e) { body = h("div", { class: "msg err" }, e.message); }
+  const sem = h("select", { onchange: e => { state.semester = e.target.value; render(); } },
+    state.meta.semesters.map(s => h("option", { value: s, selected: s === state.semester }, s)));
+  const tab = (id, label) => h("button", { class: state.tab === id ? "on" : "", onclick: () => { state.tab = id; state.msg = null; render(); } }, label);
+  app.replaceChildren(
+    h("header", {}, h("h1", {}, state.me.account_name), sem,
+      h("span", { class: "who" }, `${state.me.name} (${state.me.role.replace("_", " ")}${state.me.can_write ? "" : ", read-only"})`),
+      h("button", { class: "act", onclick: () => { localStorage.removeItem("token"); state.token = null; state.me = null; render(); } }, "Sign out")),
+    h("main", {}, h("nav", {}, tab("budget", "Budget vs actual"), tab("txns", "Transactions"), tab("events", "Events")),
+      state.msg ? h("div", { class: "msg" + (state.msg.err ? " err" : "") }, state.msg.text) : null, body));
+}
+render();
+</script>
+</body>
+</html>
