@@ -1,0 +1,68 @@
+Datetime,Type,Note,From,To,Amount (total)
+2025-09-25T19:00:00,Payment,dues,Member 16,Demo Club,+ $60.00
+2025-09-25T20:00:00,Payment,dues,Member 06,Demo Club,+ $60.00
+2025-09-26T08:00:00,Payment,dues,Member 24,Demo Club,+ $60.00
+2025-09-26T13:00:00,Payment,dues,Member 13,Demo Club,+ $60.00
+2025-09-26T14:00:00,Payment,dues,Member 12,Demo Club,+ $60.00
+2025-09-26T14:00:00,Payment,dues,Member 18,Demo Club,+ $60.00
+2025-09-26T14:00:00,Payment,dues,Member 28,Demo Club,+ $60.00
+2025-09-26T16:00:00,Payment,dues,Member 19,Demo Club,+ $60.00
+2025-09-27T19:00:00,Payment,dues,Member 07,Demo Club,+ $60.00
+2025-09-28T15:00:00,Payment,dues,Member 04,Demo Club,+ $60.00
+2025-09-28T19:00:00,Payment,dues,Member 23,Demo Club,+ $60.00
+2025-09-28T20:00:00,Payment,dues,Member 10,Demo Club,+ $60.00
+2025-09-28T20:00:00,Payment,dues,Member 25,Demo Club,+ $60.00
+2025-09-28T21:00:00,Payment,dues,Member 27,Demo Club,+ $60.00
+2025-09-29T09:00:00,Payment,dues,Member 26,Demo Club,+ $60.00
+2025-09-29T10:00:00,Payment,dues,Member 09,Demo Club,+ $60.00
+2025-09-29T15:00:00,Payment,dues,Member 29,Demo Club,+ $60.00
+2025-09-29T20:00:00,Payment,dues,Member 15,Demo Club,+ $60.00
+2025-09-29T21:00:00,Payment,dues,Member 20,Demo Club,+ $60.00
+2025-09-30T09:00:00,Payment,dues,Member 11,Demo Club,+ $60.00
+2025-09-30T10:00:00,Payment,dues,Member 30,Demo Club,+ $60.00
+2025-09-30T17:00:00,Payment,dues,Member 14,Demo Club,+ $60.00
+2025-09-30T17:00:00,Payment,dues,Member 22,Demo Club,+ $60.00
+2025-10-01T13:00:00,Payment,dues,Member 08,Demo Club,+ $60.00
+2025-10-02T16:00:00,Payment,dues,Member 17,Demo Club,+ $60.00
+2025-10-03T11:00:00,Payment,dues,Member 02,Demo Club,+ $60.00
+2025-10-03T14:00:00,Payment,dues,Member 03,Demo Club,+ $60.00
+2025-10-04T08:00:00,Payment,dues,Member 01,Demo Club,+ $60.00
+2025-10-04T12:00:00,Payment,dues,Member 05,Demo Club,+ $60.00
+2025-10-04T21:00:00,Payment,dues,Member 21,Demo Club,+ $60.00
+2025-10-30T12:00:00,Payment,bake sale proceeds,Alumni Friend,Demo Club,+ $280.00
+2025-11-09T19:00:00,Payment,gas and tolls for tournament,Demo Club,Member 07,- $114.50
+2025-11-09T19:00:00,Payment,team dinner after tournament,Demo Club,Member 12,- $237.00
+2026-01-20T11:00:00,Payment,dues,Member 11,Demo Club,+ $60.00
+2026-01-20T20:00:00,Payment,dues,Member 12,Demo Club,+ $60.00
+2026-01-20T21:00:00,Payment,dues,Member 28,Demo Club,+ $60.00
+2026-01-21T10:00:00,Payment,dues,Member 29,Demo Club,+ $60.00
+2026-01-21T17:00:00,Payment,dues,Member 04,Demo Club,+ $60.00
+2026-01-22T16:00:00,Payment,dues,Member 05,Demo Club,+ $60.00
+2026-01-22T16:00:00,Payment,dues,Member 26,Demo Club,+ $60.00
+2026-01-22T20:00:00,Payment,dues,Member 30,Demo Club,+ $60.00
+2026-01-23T10:00:00,Payment,dues,Member 06,Demo Club,+ $60.00
+2026-01-23T17:00:00,Payment,dues,Member 15,Demo Club,+ $60.00
+2026-01-23T18:00:00,Payment,dues,Member 02,Demo Club,+ $60.00
+2026-01-23T19:00:00,Payment,dues,Member 20,Demo Club,+ $60.00
+2026-01-24T09:00:00,Payment,dues,Member 14,Demo Club,+ $60.00
+2026-01-24T10:00:00,Payment,dues,Member 19,Demo Club,+ $60.00
+2026-01-24T18:00:00,Payment,dues,Member 08,Demo Club,+ $60.00
+2026-01-24T19:00:00,Payment,dues,Member 03,Demo Club,+ $60.00
+2026-01-24T19:00:00,Payment,dues,Member 22,Demo Club,+ $60.00
+2026-01-25T11:00:00,Payment,dues,Member 16,Demo Club,+ $60.00
+2026-01-25T11:00:00,Payment,dues,Member 25,Demo Club,+ $60.00
+2026-01-25T13:00:00,Payment,dues,Member 01,Demo Club,+ $60.00
+2026-01-25T14:00:00,Payment,dues,Member 13,Demo Club,+ $60.00
+2026-01-25T21:00:00,Payment,dues,Member 10,Demo Club,+ $60.00
+2026-01-27T09:00:00,Payment,dues,Member 27,Demo Club,+ $60.00
+2026-01-27T10:00:00,Payment,dues,Member 18,Demo Club,+ $60.00
+2026-01-27T14:00:00,Payment,dues,Member 07,Demo Club,+ $60.00
+2026-01-27T14:00:00,Payment,dues,Member 17,Demo Club,+ $60.00
+2026-01-28T11:00:00,Payment,dues,Member 09,Demo Club,+ $60.00
+2026-01-28T16:00:00,Payment,dues,Member 21,Demo Club,+ $60.00
+2026-01-29T14:00:00,Payment,dues,Member 23,Demo Club,+ $60.00
+2026-01-29T14:00:00,Payment,dues,Member 24,Demo Club,+ $60.00
+2026-02-14T19:00:00,Payment,water jugs and first aid refill,Demo Club,Member 03,- $64.80
+2026-03-14T12:00:00,Payment,alumni donation drive,Alumni Friend,Demo Club,+ $450.00
+2026-04-05T19:00:00,Payment,gas for tournament carpool,Demo Club,Member 21,- $130.20
+2026-04-05T19:00:00,Payment,team dinner after tournament,Demo Club,Member 12,- $251.00
