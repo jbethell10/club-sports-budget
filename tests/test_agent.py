@@ -251,9 +251,17 @@ def test_unlabeled_row_outside_the_batch_cannot_be_proposed(conn, club):
                          evidence_txn_ids=[], rationale="x")
     r = run_agent(conn, club, Script([tool_turn(ask(outside), ask(inside))]), only_ids=[inside])
     assert [p["txn_id"] for p in proposals(conn, club)] == [inside] and r.tool_errors == 1
-    flag = call("propose_flag", txn_id=outside, flag_type="needs_review", evidence_txn_ids=[], rationale="x")
-    r2 = run_agent(conn, club, Script([tool_turn(flag)]), only_ids=[inside])      # inside already has a pending proposal
-    assert r2.proposals == 0
+
+
+def test_flag_on_a_row_outside_the_batch_is_refused(conn, club):
+    """Separate from the categorization test on purpose: an earlier version of this check sat inside that test but never
+    ran, because its only in-batch row already had a pending proposal, so the model got no turn and the assertion passed
+    whatever the code did. Found by scripts/mutation_check.py."""
+    inside, outside = add(conn, club, -100, "IN"), add(conn, club, -100, "OUT")
+    flag = lambda t: call("propose_flag", txn_id=t, flag_type="needs_review", evidence_txn_ids=[], rationale="x")
+    r = run_agent(conn, club, Script([tool_turn(flag(outside), flag(inside))]), only_ids=[inside])
+    flagged = [p["txn_id"] for p in proposals(conn, club) if p["kind"] == "flag"]
+    assert flagged == [inside] and r.tool_errors == 1
 
 
 def test_row_labeled_by_a_human_mid_run_is_not_proposed(conn, club):

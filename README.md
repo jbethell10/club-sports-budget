@@ -103,7 +103,7 @@ will be cut; then the Accountant gets one revision pass. Code decides everything
 - Skeptic objections of verified types (`precedent_unfunded`, `exceeds_precedent`, `account_unfunded`) are stored only
   if code confirms them against the funder's real past decisions. Everything else the models write is shown as unverified.
 - Drafts are append-only (revisions and drops are new rows) and are never applied to anything.
-- Tests: 501 pass, including 150 hostile-model runs. Deliberate breaks of the safety checks were mutation-tested: 16 of 17 caught in the budget code (the 17th is an equivalent mutant), 7 of 7 in the anonymizer, 10 of 10 in the rule checker.
+- Tests: 502 pass, including 200 hostile-model runs against the categorizer and 150 against the budget agents. `scripts/mutation_check.py` breaks a safety check on purpose, one line at a time, and confirms the tests fail: 42 of 43 caught across the categorizer, rule checker, budget agents and anonymizer. The one survivor is a provably equivalent mutant (a redundant older check kept as a second guard). The tool refuses to run on uncommitted files and always restores them.
 - Evidence of quality: see `evals/BUDGET_LOG.md`. The $0 results use scripted stand-ins and a funder I invented, so
   they prove the machinery, not accuracy. One live run on one synthetic club (2026-12-21, $0.48) passed every check except the Skeptic's objection precision, which rested on only 2 objections; see the log.
 
