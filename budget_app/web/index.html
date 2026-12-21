@@ -172,6 +172,46 @@ async function txnView() {
               await api(`/transactions/${r.id}/reverse`, { method: "POST", body: { reason } }); say(`#${r.id} reversed.`); }); } }, "Reverse") : null)))))];
 }
 
+async function approvalsView() {
+  const [pending, runs] = await Promise.all([api("/proposals?status=pending"), api("/agent/runs")]);
+  const me = state.me, STEPS = ["president", "financial_officer", "advisor"];
+  const pill = (p, i) => {
+    const a = p.approvals[i];
+    return h("span", { class: "tag" + (a ? "" : (p.next_role === STEPS[i] ? " warn" : "")) },
+      (a ? (a.decision === "approve" ? "✓ " : "✗ ") : "") + STEPS[i].replace("_", " ") + (a ? ` (${a.user_name})` : ""));
+  };
+  const act = (p, decision) => attempt(async () => {
+    await api(`/proposals/${p.id}/decision`, { method: "POST", body: { decision } });
+    say(`Proposal #${p.id}: ${decision === "approve" ? "approved" : "rejected"}.`); });
+  const cards = pending.map(p => h("div", { class: "card" },
+    h("div", { class: "row" }, h("b", {}, p.kind === "categorize" ? `Categorize #${p.txn_id} as ${p.category}` : `Flag #${p.txn_id}: ${p.flag_type.replace("_", " ")}`)),
+    h("div", {}, `${p.txn.posted_on} · ${p.txn.description} · `, h("b", {}, usd(p.txn.amount_cents)), p.txn.counterparty ? " · " + p.txn.counterparty : ""),
+    h("div", { class: "mute" }, "Evidence rows (ids checked by code): " + (p.evidence_txn_ids.length ? "#" + p.evidence_txn_ids.join(", #") : "none")),
+    h("div", { class: "mute" }, "Agent's note (unverified text): " + p.agent_note),
+    h("div", { class: "row", style: "margin-top:8px" }, STEPS.map((_, i) => pill(p, i)),
+      me.role === p.next_role ? [h("button", { class: "act", onclick: () => act(p, "approve") }, "Approve"),
+                                 h("button", { class: "act", onclick: () => act(p, "reject") }, "Reject")]
+        : h("span", { class: "mute" }, "waiting for the " + (p.next_role || "").replace("_", " ")))));
+  const trace = async (id, box) => {
+    const steps = await api(`/agent/runs/${id}/steps`);
+    box.replaceChildren(...steps.map(x => h("div", { class: "mute" + (x.is_error ? " over" : "") },
+      `${x.seq}. ${x.tool}(${JSON.stringify(x.input).slice(0, 90)}) → ${JSON.stringify(x.result).slice(0, 110)}`)));
+  };
+  return [
+    me.can_write ? h("div", { class: "card" }, h("div", { class: "row" },
+      h("button", { class: "act", onclick: () => attempt(async () => {
+        const r = await api("/agent/run", { method: "POST" });
+        say(`Agent run #${r.run_id}: ${r.status}, ${r.proposals} proposals, $${r.cost_usd.toFixed(2)}.`); }) }, "Run agent on uncategorized rows"),
+      h("span", { class: "mute" }, "Paid model call; off unless the server sets AGENT_ENABLED=1."))) : null,
+    h("h3", {}, `Waiting for approval (${pending.length})`),
+    ...(pending.length ? cards : [h("p", { class: "mute" }, "Nothing pending.")]),
+    h("div", { class: "card" }, h("h3", {}, "Agent runs and trace"),
+      runs.length ? runs.map(r => { const box = h("div", {});
+        return h("div", {}, h("a", { class: "link", onclick: () => trace(r.id, box) },
+          `Run #${r.id} · ${r.model} · ${r.status} · ${r.turns} turns · $${r.cost_usd.toFixed(2)}`), box); })
+        : h("p", { class: "mute" }, "No runs yet."))];
+}
+
 async function eventsView() {
   const ev = await api("/events-summary"), names = Object.keys(ev);
   return h("div", { class: "card" }, h("h3", {}, "Spend per event"),
@@ -184,7 +224,7 @@ async function render() {
   const app = document.getElementById("app");
   if (!state.token) { app.replaceChildren(loginView()); return; }
   if (!state.me) { return attempt(load); }
-  const views = { budget: budgetView, txns: txnView, events: eventsView };
+  const views = { budget: budgetView, txns: txnView, approvals: approvalsView, events: eventsView };
   let body;
   try { body = await views[state.tab](); } catch (e) { body = h("div", { class: "msg err" }, e.message); }
   const sem = h("select", { onchange: e => { state.semester = e.target.value; render(); } },
@@ -194,7 +234,7 @@ async function render() {
     h("header", {}, h("h1", {}, state.me.account_name), sem,
       h("span", { class: "who" }, `${state.me.name} (${state.me.role.replace("_", " ")}${state.me.can_write ? "" : ", read-only"})`),
       h("button", { class: "act", onclick: () => { localStorage.removeItem("token"); state.token = null; state.me = null; render(); } }, "Sign out")),
-    h("main", {}, h("nav", {}, tab("budget", "Budget vs actual"), tab("txns", "Transactions"), tab("events", "Events")),
+    h("main", {}, h("nav", {}, tab("budget", "Budget vs actual"), tab("txns", "Transactions"), tab("approvals", "Approvals"), tab("events", "Events")),
       state.msg ? h("div", { class: "msg" + (state.msg.err ? " err" : "") }, state.msg.text) : null, body));
 }
 render();

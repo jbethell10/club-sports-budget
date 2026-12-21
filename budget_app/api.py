@@ -14,7 +14,10 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import ledger, summary
+import json
+
+from . import agent as agent_mod
+from . import ledger, queue, summary
 from .auth import User, user_for_token
 from .db import connect
 from .importer import ImportResult, import_csv
@@ -156,6 +159,62 @@ def import_endpoint(body: ImportBody, user: User = Depends(writer), conn=Depends
         return import_csv(conn, user.account_id, body.csv_text, body.format)
     except ValueError as e:
         raise HTTPException(422, str(e))
+
+
+# ---- approval queue and agent --------------------------------------------------------------
+
+@app.get("/api/proposals")
+def proposals(status: Optional[str] = Query(None, pattern="^(pending|applied|rejected)$"),
+              user: User = Depends(current_user), conn=Depends(get_conn)):
+    return queue.list_proposals(conn, user.account_id, status)
+
+
+class DecisionBody(BaseModel):
+    decision: str = Field(pattern="^(approve|reject)$")
+    note: str = Field(default="", max_length=300)
+
+
+@app.post("/api/proposals/{proposal_id}/decision")
+def decide(proposal_id: int, body: DecisionBody, user: User = Depends(current_user), conn=Depends(get_conn)):
+    """Only the role whose turn it is (president, then financial officer, then advisor) may act."""
+    try:
+        return queue.decide(conn, user, proposal_id, body.decision, body.note)
+    except queue.NotYourTurn as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.get("/api/agent/runs")
+def agent_runs(user: User = Depends(current_user), conn=Depends(get_conn)):
+    rows = conn.execute("SELECT * FROM agent_runs WHERE account_id=? ORDER BY id DESC LIMIT 20", (user.account_id,))
+    return [dict(r) for r in rows]
+
+
+@app.get("/api/agent/runs/{run_id}/steps")
+def agent_steps(run_id: int, user: User = Depends(current_user), conn=Depends(get_conn)):
+    if not conn.execute("SELECT 1 FROM agent_runs WHERE id=? AND account_id=?", (run_id, user.account_id)).fetchone():
+        raise NotFound(f"run {run_id}")
+    rows = conn.execute("SELECT seq, tool, input_json, result_json, is_error FROM agent_steps WHERE run_id=? ORDER BY seq", (run_id,))
+    return [{**dict(r), "input": json.loads(r["input_json"]), "result": json.loads(r["result_json"])} for r in rows]
+
+
+def get_model():
+    """Real model. Off unless AGENT_ENABLED=1, because every run costs money."""
+    if os.environ.get("AGENT_ENABLED") != "1":
+        raise HTTPException(503, "agent is disabled (set AGENT_ENABLED=1 to allow paid model calls)")
+    return agent_mod.AnthropicModel(os.environ.get("AGENT_MODEL", "claude-opus-5-5"))
+
+
+@app.post("/api/agent/run")
+def run_agent_endpoint(user: User = Depends(writer), conn=Depends(get_conn), model=Depends(get_model)):
+    daily_cap = float(os.environ.get("AGENT_DAILY_CAP_USD", "5"))
+    spent = conn.execute("SELECT IFNULL(SUM(cost_usd),0) FROM agent_runs WHERE account_id=? AND date(started_at)=date('now')",
+                         (user.account_id,)).fetchone()[0]
+    if spent >= daily_cap:
+        raise HTTPException(429, f"daily agent budget of ${daily_cap:.2f} reached")
+    cap = min(float(os.environ.get("AGENT_RUN_CAP_USD", "1")), daily_cap - spent)
+    return agent_mod.run_agent(conn, user.account_id, model, max_usd=cap, label=f"api:{user.name}")
 
 
 # ---- the page ------------------------------------------------------------------------------

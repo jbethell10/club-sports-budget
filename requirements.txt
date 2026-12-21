@@ -1,2 +1,6 @@
 pydantic>=2
+fastapi
+uvicorn[standard]
+httpx
+anthropic
 pytest

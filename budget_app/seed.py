@@ -5,7 +5,7 @@ from .importer import import_csv
 from .ledger import add_category, add_event, create_account
 
 INCOME = ["Dues", "University Allocation", "Fundraising"]
-EXPENSE = ["Travel", "Equipment", "Referee Fees", "Insurance", "Facilities", "Other"]
+EXPENSE = ["Travel", "Equipment", "Referee Fees", "Insurance", "Facilities", "Registration Fees", "Other"]
 EVENTS = ["Fall Tournament", "Spring Tournament", "Season Opener"]
 
 SAMPLE_DIR = Path(__file__).resolve().parent.parent / "sample_data"

@@ -24,7 +24,7 @@ RULES = [("ALLOCATION", "University Allocation"), ("dues", "Dues"), ("bake sale"
          ("donation", "Fundraising"), ("INSURANCE", "Insurance"), ("FIELD RENTAL", "Facilities"),
          ("REFEREE", "Referee Fees"), ("AIRLINES", "Travel"), ("HOTEL", "Travel"),
          ("VAN RENTAL", "Travel"), ("gas", "Travel"), ("dinner", "Travel"),
-         ("GEAR", "Equipment"), ("water jugs", "Equipment")]
+         ("REGISTRATION", "Registration Fees"), ("GEAR", "Equipment"), ("water jugs", "Equipment")]
 
 ROOT = Path(__file__).resolve().parent.parent
 db_path = os.environ.get("BUDGET_DB", str(ROOT / "budget.db"))
@@ -40,7 +40,7 @@ for t in ledger.list_transactions(conn, demo):
             break
 for sem, plan in {"2025-Fall": {"Dues": 180_000, "University Allocation": 1_000_000, "Fundraising": 25_000,
                                  "Travel": 450_000, "Equipment": 40_000, "Referee Fees": 100_000,
-                                 "Insurance": 120_000, "Facilities": 100_000, "Other": 20_000},
+                                 "Insurance": 120_000, "Facilities": 100_000, "Registration Fees": 60_000, "Other": 20_000},
                   "2026-Spring": {"Dues": 180_000, "University Allocation": 1_000_000, "Fundraising": 40_000,
                                   "Travel": 450_000, "Equipment": 150_000, "Referee Fees": 100_000,
                                   "Insurance": 0, "Facilities": 100_000, "Other": 20_000}}.items():

@@ -67,3 +67,49 @@ def test_missing_column_is_an_error_not_a_crash(conn, club):
 def test_unknown_format(conn, club):
     with pytest.raises(ValueError):
         import_csv(conn, club, GS, "quickbooks")
+
+
+# Shape informed by public descriptions of real Venmo exports: extra columns, shuffled order, unsettled rows.
+VENMO_REAL_SHAPE = """ID,Datetime,Type,Status,Note,From,To,Amount (total),Amount (fee),Funding Source,Destination
+111,2025-09-26T10:00:00,Payment,Complete,dues,Member 01,Demo Club,+ $60.00,,Venmo balance,
+112,2025-09-27T10:00:00,Payment,Pending,dues,Member 02,Demo Club,+ $60.00,,Venmo balance,
+113,2025-09-28T10:00:00,Payment,Cancelled,dues,Member 03,Demo Club,+ $60.00,,Venmo balance,
+114,2025-11-09T19:00:00,Payment,Complete,gas,Demo Club,Member 07,- $114.50,,Venmo balance,
+"""
+
+
+def test_venmo_extra_columns_and_unsettled_rows(conn, club):
+    r = import_csv(conn, club, VENMO_REAL_SHAPE, "venmo")
+    assert (r.added, r.skipped, r.errors) == (2, 2, [])
+    assert [t["amount_cents"] for t in ledger.list_transactions(conn, club)] == [6000, -11450]
+
+
+def test_venmo_column_order_does_not_matter(conn, club):
+    shuffled = "Amount (total),To,From,Note,Type,Datetime\n- $20.00,Member 07,Demo Club,gas,Payment,2025-11-09T19:00:00\n"
+    assert import_csv(conn, club, shuffled, "venmo").added == 1
+
+
+# ---- university transfers report (shape taken from a real export; every value here is invented) ------------
+
+TRANSFERS = """Actions,Returned,Transfer Number,Type,ASSU Number,Organization Name,To Organization,Description,Requested Amount,Last Activity Date,Status,Assignment Group,Assigned To
+,No,UT-1,University Transfer,1,Fake RFC,,Charter bus to an away match,"$2,118.00",20-JUL-2025,Open,Approved,System
+,No,UT-2,University Transfer,1,Fake RFC,,Waiting on the accountant,$900.00,26-MAR-2025,Open,Accountant,
+,Yes,UT-3,University Transfer,1,Fake RFC,,Returned for fixes,$1620.00,18-APR-2025,Open,Accountant,
+,No,UT-4,University Transfer,1,Fake RFC,,Zero dollar placeholder,$0.00,05-JUN-2025,Open,Approved,System
+,No,UT-5,University Transfer,1,Fake RFC,,Referee fees,$640.00,05-JUN-2025,Open,Approved,
+,No,UT-6,University Transfer,1,Fake RFC,,Bad date row,$10.00,31-FEB-2025,Open,Approved,
+"""
+
+
+def test_university_transfers_count_only_approved_unreturned_nonzero(conn, club):
+    r = import_csv(conn, club, TRANSFERS, "university_transfers")
+    assert r.added == 2 and r.skipped == 3 and len(r.errors) == 1 and "line 7" in r.errors[0]
+    rows = [(x["posted_on"], x["amount_cents"], x["description"]) for x in conn.execute("SELECT * FROM transactions ORDER BY id")]
+    assert rows[0] == ("2025-07-20", -211800, "UT-1: Charter bus to an away match")      # money out, date parsed, number kept
+    assert rows[1][1] == -64000
+
+
+def test_university_transfers_reimport_is_idempotent(conn, club):
+    import_csv(conn, club, TRANSFERS, "university_transfers")
+    again = import_csv(conn, club, TRANSFERS, "university_transfers")
+    assert again.added == 0 and again.duplicates == 2
