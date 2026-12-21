@@ -1,0 +1,170 @@
+"""Funding rules as data, plus the code that enforces them.
+
+A *policy pack* (policies/*.json) says what a funder allows: accounts, per-unit caps, forbidden items,
+documents required, and grant-level limits. Nothing here is specific to one club or one university:
+to support another funder you add a pack, not code. Models draft budget lines; this module decides
+whether a line breaks a rule. A model never gets to say "this complies".
+
+Severity:
+  error     breaks a published rule; the line should not be submitted as written
+  warning   probably a problem or at the funder's discretion; a human should look
+  document  allowed, but the funder wants paperwork (a quote, an approval)
+"""
+import json
+import re
+from pathlib import Path
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field
+
+POLICY_DIR = Path(__file__).resolve().parent.parent / "policies"
+Severity = Literal["error", "warning", "document"]
+
+
+class GrantRules(BaseModel):
+    min_request_cents: int
+    max_yoy_increase_pct: int
+    description_max_chars: int
+    source: str = ""
+
+
+class Rule(BaseModel):
+    id: str
+    type: Literal["unit_cap", "basis_required", "open_to_all_required", "text_match", "docs_required"]
+    accounts: list[str]
+    severity: Severity = "document"
+    message: str
+    source: str = ""
+    unit: Optional[str] = None
+    max_cents: Optional[int] = None
+    pattern: Optional[str] = None
+    min_amount_cents: Optional[int] = None
+
+
+class Policy(BaseModel):
+    id: str
+    name: str
+    sources: list[str]
+    verified: bool = False
+    note: str = ""
+    grant: GrantRules
+    accounts: dict[str, str]
+    rules: list[Rule]
+
+
+def load_policy(name: str = "assu_annual_grants") -> Policy:
+    return Policy.model_validate(json.loads((POLICY_DIR / f"{name}.json").read_text()))
+
+
+def account_code(raw: str) -> str:
+    """'01-7750-30-2980' and '2980' both mean account 2980."""
+    m = re.search(r"(\d{4})\s*$", raw.split("(")[0].strip())
+    return m.group(1) if m else raw.strip()
+
+
+class Basis(BaseModel):
+    """How the amount was computed, so code can check the arithmetic and the per-unit cap."""
+    unit: str = Field(min_length=1, max_length=30)       # meal, snack, meeting, mile, prize, flat ...
+    units: int = Field(ge=1, le=1_000_000)               # e.g. people x occurrences
+    unit_cents: int = Field(ge=0, le=100_000_000)
+
+
+class BudgetLine(BaseModel):
+    account: str
+    description: str = Field(min_length=1)
+    event: str = ""
+    amount_cents: int = Field(gt=0, le=1_000_000_000)
+    basis: Optional[Basis] = None
+    open_to_all: Optional[bool] = None
+
+
+class Finding(BaseModel):
+    severity: Severity
+    rule_id: str
+    message: str
+    source: str = ""
+    line_index: Optional[int] = None
+
+
+def check_line(policy: Policy, line: BudgetLine, index: Optional[int] = None) -> list[Finding]:
+    out: list[Finding] = []
+    code = account_code(line.account)
+
+    def add(sev, rule_id, msg, src=""):
+        out.append(Finding(severity=sev, rule_id=rule_id, message=msg, source=src, line_index=index))
+
+    if code not in policy.accounts:
+        add("error", "unknown_account", f"Account {code} is not one of this funder's accounts.")
+        return out
+    if len(line.description) > policy.grant.description_max_chars:
+        add("error", "description_too_long",
+            f"Description is {len(line.description)} characters; the limit is {policy.grant.description_max_chars}.")
+    if not line.event.strip():
+        add("warning", "missing_event", "Every line should name an event (the application has an Event Name column).")
+    b = line.basis
+    if b and b.units * b.unit_cents != line.amount_cents:
+        add("error", "arithmetic", f"Amount {line.amount_cents} cents is not units x unit price "
+                                   f"({b.units} x {b.unit_cents} = {b.units * b.unit_cents}).")
+    text = f"{line.description} {line.event}".lower()
+    for r in policy.rules:
+        if "*" not in r.accounts and code not in r.accounts:
+            continue
+        if r.type == "unit_cap":
+            if b and b.unit == r.unit and b.unit_cents > (r.max_cents or 0):
+                add(r.severity, r.id, f"{r.message} This line uses {b.unit_cents} cents per {b.unit}.", r.source)
+        elif r.type == "basis_required":
+            if b is None:
+                add(r.severity, r.id, r.message, r.source)
+        elif r.type == "open_to_all_required":
+            if line.open_to_all is False:
+                add(r.severity, r.id, r.message, r.source)
+            elif line.open_to_all is None:
+                add("document", r.id, "Confirm this event is open to all Stanford students.", r.source)
+        elif r.type == "text_match":
+            if r.pattern and re.search(r.pattern, text):
+                add(r.severity, r.id, r.message, r.source)
+        elif r.type == "docs_required":
+            if r.min_amount_cents is not None and line.amount_cents < r.min_amount_cents:
+                continue
+            if r.pattern and not re.search(r.pattern, text):
+                continue
+            add("document", r.id, r.message, r.source)
+    return out
+
+
+class BudgetCheck(BaseModel):
+    total_cents: int
+    ceiling_cents: Optional[int]
+    findings: list[Finding]
+
+    @property
+    def errors(self) -> list[Finding]:
+        return [f for f in self.findings if f.severity == "error"]
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
+def check_budget(policy: Policy, lines: list[BudgetLine], prior_award_cents: Optional[int] = None,
+                 increase_justification: str = "") -> BudgetCheck:
+    """Line checks plus the grant-level rules: the request threshold and the year-over-year cap."""
+    findings = [f for i, ln in enumerate(lines) for f in check_line(policy, ln, i)]
+    total = sum(ln.amount_cents for ln in lines)
+    g, ceiling = policy.grant, None
+    if total <= g.min_request_cents:
+        findings.append(Finding(severity="error", rule_id="below_annual_minimum", source=g.source,
+                                message=f"Total {total} cents is not over the {g.min_request_cents}-cent annual grant minimum; "
+                                        f"such requests are returned and belong in a quick grant."))
+    if prior_award_cents is not None:
+        ceiling = prior_award_cents * (100 + g.max_yoy_increase_pct) // 100
+        if total > ceiling:
+            if increase_justification.strip():
+                findings.append(Finding(severity="warning", rule_id="yoy_cap_justified", source=g.source,
+                                        message=f"Total exceeds the +{g.max_yoy_increase_pct}% ceiling of {ceiling} cents; "
+                                                f"reviewed case by case on the justification given."))
+            else:
+                findings.append(Finding(severity="error", rule_id="yoy_cap", source=g.source,
+                                        message=f"Total {total} cents exceeds the +{g.max_yoy_increase_pct}% ceiling of "
+                                                f"{ceiling} cents over last year's award, and no justification was given."))
+    return BudgetCheck(total_cents=total, ceiling_cents=ceiling, findings=findings)

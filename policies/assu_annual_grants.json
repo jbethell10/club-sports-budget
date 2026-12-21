@@ -1,0 +1,272 @@
+{
+  "id": "assu-annual-grants",
+  "name": "ASSU Annual Grants (Stanford)",
+  "sources": [
+    "ASSU Funding Guidelines, Academic Year 2024-2025 (last updated 1/9/24)",
+    "ASSU annual grant email to financial officers (2026 cycle)",
+    "ASSU Annual Grant application as exported from GrantEd (account codes)"
+  ],
+  "verified": false,
+  "note": "Rules transcribed by hand from the documents above. Not confirmed with ASSU. Where the 2024-25 PDF and the 2026 email disagree, the email wins.",
+  "grant": {
+    "min_request_cents": 750000,
+    "max_yoy_increase_pct": 4,
+    "description_max_chars": 240,
+    "source": "2026 email: annual grants are for requests over $7,500; budgets are capped at +4% year over year"
+  },
+  "accounts": {
+    "2900": "Honoraria",
+    "2910": "Event Services",
+    "2920": "Event Food & Provisions",
+    "2930": "Marketing & Printing",
+    "2940": "Costumes & Uniforms",
+    "2945": "Storage",
+    "2950": "Event and Office Supplies",
+    "2955": "Equipment",
+    "2960": "Meeting Food",
+    "2970": "Royalties",
+    "2980": "Registration & Tickets",
+    "2990": "Travel"
+  },
+  "rules": [
+    {
+      "id": "unverified_claim",
+      "type": "text_match",
+      "accounts": [
+        "*"
+      ],
+      "pattern": "\\b(secured? storage|stored (in|at)|open to all|reusable|(quote|quotes|receipt|receipts|invoice|invoices)\\s+(to be\\s+)?attached|will be attached|attached quote)\\b",
+      "severity": "document",
+      "message": "This description states a fact about the organization (storage, who may attend, reuse, or attached paperwork). Code cannot verify it: confirm it is true before submitting.",
+      "source": "Integrity check added after a live run wrote an unsupported storage claim into a line"
+    },
+    {
+      "id": "meal_cap",
+      "type": "unit_cap",
+      "accounts": [
+        "2920"
+      ],
+      "unit": "meal",
+      "max_cents": 2000,
+      "severity": "error",
+      "message": "Meals are funded up to $20 per student per meal.",
+      "source": "Guidelines p.3, Event Food"
+    },
+    {
+      "id": "snack_cap",
+      "type": "unit_cap",
+      "accounts": [
+        "2920"
+      ],
+      "unit": "snack",
+      "max_cents": 800,
+      "severity": "error",
+      "message": "Snacks are funded up to $8 per student per event.",
+      "source": "Guidelines p.3, Event Food"
+    },
+    {
+      "id": "meeting_food_cap",
+      "type": "unit_cap",
+      "accounts": [
+        "2960"
+      ],
+      "unit": "meeting",
+      "max_cents": 1500,
+      "severity": "warning",
+      "message": "Meeting food target is $15 per weekly meeting.",
+      "source": "Guidelines p.4, Meeting Food"
+    },
+    {
+      "id": "mileage_cap",
+      "type": "unit_cap",
+      "accounts": [
+        "2990"
+      ],
+      "unit": "mile",
+      "max_cents": 67,
+      "severity": "error",
+      "message": "Gas is reimbursed at $0.67 per mile (IRS rate, subject to change).",
+      "source": "Guidelines p.7, Gas"
+    },
+    {
+      "id": "prize_cap",
+      "type": "unit_cap",
+      "accounts": [
+        "2950"
+      ],
+      "unit": "prize",
+      "max_cents": 5000,
+      "severity": "warning",
+      "message": "Prizes at events are capped at $50 per person.",
+      "source": "Guidelines p.4, Event Supplies"
+    },
+    {
+      "id": "postage_cap",
+      "type": "unit_cap",
+      "accounts": [
+        "2950"
+      ],
+      "unit": "postage",
+      "max_cents": 5000,
+      "severity": "warning",
+      "message": "Postage target is $50 per parcel, with a quote or screenshot.",
+      "source": "Guidelines p.4, Postage"
+    },
+    {
+      "id": "banner_cap",
+      "type": "unit_cap",
+      "accounts": [
+        "2930"
+      ],
+      "unit": "banner",
+      "max_cents": 10000,
+      "severity": "error",
+      "message": "Reusable banners are funded up to $100.",
+      "source": "Guidelines p.4, Banner"
+    },
+    {
+      "id": "food_basis",
+      "type": "basis_required",
+      "accounts": [
+        "2920",
+        "2960"
+      ],
+      "severity": "warning",
+      "message": "Give units and a price per unit so the per-person limits can be checked; otherwise ASSU defaults to snack rates.",
+      "source": "Guidelines p.3: VSOs should include an estimated number of attendees"
+    },
+    {
+      "id": "open_events",
+      "type": "open_to_all_required",
+      "accounts": [
+        "2920"
+      ],
+      "severity": "error",
+      "message": "Event food is funded only for events open to all Stanford students; member-only events receive nothing.",
+      "source": "Guidelines p.3, Event Food"
+    },
+    {
+      "id": "no_swag",
+      "type": "text_match",
+      "accounts": [
+        "*"
+      ],
+      "pattern": "\\b(swag|giveaway|giveaways|patagonia|patagonias)\\b",
+      "severity": "error",
+      "message": "No funds go toward giveaways or swag for membership.",
+      "source": "Guidelines p.6, Giveaways & Swag"
+    },
+    {
+      "id": "apparel_not_uniform",
+      "type": "text_match",
+      "accounts": [
+        "*"
+      ],
+      "pattern": "\\b(hoodies?|t-?shirts?)\\b",
+      "severity": "warning",
+      "message": "Hoodies and T-shirts read as membership apparel. ASSU funds uniforms that are reusable across years and no swag for membership.",
+      "source": "Guidelines p.6, Uniforms and Giveaways & Swag"
+    },
+    {
+      "id": "alcohol_undergrad",
+      "type": "text_match",
+      "accounts": [
+        "*"
+      ],
+      "pattern": "\\b(alcohol|beer|wine|liquor|spirits)\\b",
+      "severity": "error",
+      "message": "Undergraduate groups and events cannot receive alcohol funding (graduate groups only).",
+      "source": "Guidelines p.3, Alcohol"
+    },
+    {
+      "id": "athletic_coaching",
+      "type": "text_match",
+      "accounts": [
+        "2900"
+      ],
+      "pattern": "\\bcoach(ing|es)?\\b",
+      "severity": "warning",
+      "message": "The guidelines say athletic coaching must be managed through Athletics. It may still be funded at the committee's discretion; check precedent.",
+      "source": "Guidelines p.1, Honoraria: Service Payment"
+    },
+    {
+      "id": "no_retreats",
+      "type": "text_match",
+      "accounts": [
+        "2990"
+      ],
+      "pattern": "\\bretreat",
+      "severity": "error",
+      "message": "Retreats are not funded.",
+      "source": "Guidelines p.7, Accommodations"
+    },
+    {
+      "id": "no_leadership_pay",
+      "type": "text_match",
+      "accounts": [
+        "2900"
+      ],
+      "pattern": "\\b(officer|president|captain|treasurer)\\b",
+      "severity": "warning",
+      "message": "VSO leadership may not be paid for normal VSO activities.",
+      "source": "Guidelines p.1, Honoraria"
+    },
+    {
+      "id": "docs_food_quote",
+      "type": "docs_required",
+      "accounts": [
+        "2920"
+      ],
+      "min_amount_cents": 50000,
+      "message": "Food expected to exceed $500 needs a quote.",
+      "source": "Guidelines p.3"
+    },
+    {
+      "id": "docs_travel_quote",
+      "type": "docs_required",
+      "accounts": [
+        "2990"
+      ],
+      "pattern": "(van|car|bus|charter|rental|hotel|accommodation|lodging|air ?fare|flight)",
+      "message": "Van, bus, lodging and airfare lines need competitive quotes (and student count for vehicles). Airfare must be booked via Student Universe.",
+      "source": "Guidelines p.7"
+    },
+    {
+      "id": "docs_facilities_quote",
+      "type": "docs_required",
+      "accounts": [
+        "2910"
+      ],
+      "message": "Provide a current quote from within a year or last year's invoice, and show free options were tried.",
+      "source": "Guidelines p.6, Facilities"
+    },
+    {
+      "id": "docs_storage",
+      "type": "docs_required",
+      "accounts": [
+        "2945"
+      ],
+      "message": "Show an effort to find free on-campus storage, with competitive quotes (months x fee).",
+      "source": "Guidelines p.4, Storage"
+    },
+    {
+      "id": "docs_equipment",
+      "type": "docs_required",
+      "accounts": [
+        "2955"
+      ],
+      "message": "Storage other than student housing must be secured; itemize multi-part items; check the Equipment Lending Library first.",
+      "source": "Guidelines p.6, Equipment"
+    },
+    {
+      "id": "docs_competition",
+      "type": "docs_required",
+      "accounts": [
+        "2980"
+      ],
+      "pattern": "(tournament|competition|league|fixture|match)",
+      "message": "Competition lines need prior OSE approval and must be against other accredited university teams.",
+      "source": "Guidelines p.5, Competition"
+    }
+  ]
+}
