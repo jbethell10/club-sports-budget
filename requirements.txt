@@ -4,3 +4,7 @@ uvicorn[standard]
 httpx
 anthropic
 pytest
+langgraph>=1.3,<2
+langgraph-checkpoint-sqlite>=3.2,<4
+chromadb>=1.5,<2
+tokenizers<1          # chromadb 1.5.9's built-in embedding model breaks on tokenizers 1.0

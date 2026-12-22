@@ -212,6 +212,38 @@ CREATE TABLE IF NOT EXISTS line_notes (
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_notes_line ON line_notes (line_id);
+-- The rule behind a line: which piece of the funder's text, and the exact words. Code checks the quote before it is stored.
+-- kind 'no_rule' records that a search found nothing that covers the line, so a human knows to ask the funder.
+CREATE TABLE IF NOT EXISTS rule_citations (
+    id         INTEGER PRIMARY KEY,
+    draft_id   INTEGER NOT NULL REFERENCES budget_drafts(id),
+    line_id    INTEGER NOT NULL REFERENCES draft_lines(id),
+    kind       TEXT NOT NULL CHECK (kind IN ('citation', 'no_rule')),
+    chunk_id   TEXT,                          -- e.g. rule:meal_cap, hb:3.1, past:12
+    source     TEXT NOT NULL DEFAULT '',
+    quote      TEXT NOT NULL DEFAULT '',      -- verbatim, checked by code
+    why        TEXT NOT NULL,                 -- the Researcher's words: shown, never trusted
+    run_id     INTEGER REFERENCES agent_runs(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (line_id, chunk_id)
+);
+-- The human decision on a finished draft. Approving marks it approved; nothing is submitted or paid.
+CREATE TABLE IF NOT EXISTS draft_reviews (
+    id         INTEGER PRIMARY KEY,
+    draft_id   INTEGER NOT NULL UNIQUE REFERENCES budget_drafts(id),
+    decision   TEXT NOT NULL CHECK (decision IN ('approve', 'reject')),
+    reviewer   TEXT NOT NULL,
+    note       TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TRIGGER IF NOT EXISTS rc_no_update BEFORE UPDATE ON rule_citations
+BEGIN SELECT RAISE(ABORT, 'citations are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS rc_no_delete BEFORE DELETE ON rule_citations
+BEGIN SELECT RAISE(ABORT, 'citations are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS dr_no_update BEFORE UPDATE ON draft_reviews
+BEGIN SELECT RAISE(ABORT, 'reviews are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS dr_no_delete BEFORE DELETE ON draft_reviews
+BEGIN SELECT RAISE(ABORT, 'reviews are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS dl_no_update BEFORE UPDATE ON draft_lines
 BEGIN SELECT RAISE(ABORT, 'draft lines are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS dl_no_delete BEFORE DELETE ON draft_lines

@@ -80,10 +80,38 @@ ANONYMIZER = [
     ("names learned after scrubbing",
      '    for r in rows:                                   # first pass: learn every name before scrubbing any note\n        pseudo(r.get("From", "")); pseudo(r.get("To", ""))\n', ""),
 ]
+RETRIEVAL = [
+    ("another club's history can be returned", "and (c.club_id is None or c.club_id == club_id)}", "}"),
+    ("account filter removed", "if c.kind in kinds and c.applies_to(account)", "if c.kind in kinds"),
+    ("duplicate section numbers accepted", "if len(set(ids)) != len(ids):", "if False:"),
+]
+RESEARCH = [
+    ("cite without searching", "if chunk is None or a.source_id not in self.seen:", "if chunk is None:"),
+    ("quote not checked", "if _flat(a.quote) not in _flat(chunk.text):", "if False:"),
+    ("source from another account accepted", 'if not chunk.applies_to(ln["account_code"]):', "if False:"),
+    ("no-rule claim accepted when a rule applies", "        if known:\n", "        if False:\n"),
+    ("no-rule claim accepted without looking", 'if len(self.queries.get(ln["account_code"], ())) < 2:', "if False:"),
+    ("past decision counts as a rule", 'any(c.split(":")[0] in ("rule", "hb") for c in cited)', "bool(cited)"),
+    ("uncited coded rules ignored", "if uncited or not settled:", "if not settled:"),
+    ("history searched without a club", 'kinds=("past",), club_id=self.account_id', 'kinds=("past",), club_id=None'),
+]
+GRAPH = [
+    ("research never retried", 'if state["research_rounds"] < MAX_RESEARCH_ROUNDS and', "if False and"),
+    ("revised lines not researched again", '"revised": True, "research_rounds": 0}', '"revised": True, "research_rounds": 9}\n        # '),
+    ("uncited draft still marked ready", 'if gaps and res.status == "ready_for_review":', "if False:"),
+    ("failed draft can be approved", 'if decision == "approve" and status != "ready_for_review":', "if False:"),
+    ("anonymous approval", "if not reviewer.strip():", "if False:"),
+    ("another club can approve", '"SELECT 1 FROM budget_drafts WHERE id=? AND account_id=?", (draft_id, account_id)', '"SELECT 1 FROM budget_drafts WHERE id=? AND 1=1", (draft_id,)'),
+    ("spend cap not shared", 'if state["spent"] >= team.max_usd:', "if False:",),
+    ("reviewed twice", 'if graph.get_state(_config(draft_id)).next != ("human_review",):', "if False:"),
+]
 TARGETS = {
     "categorizer": ("budget_app/agent.py", "tests/test_agent.py", CATEGORIZER),
     "policy": ("budget_app/policy.py", "tests/test_policy.py", POLICY),
     "budgeter": ("budget_app/budgeter.py", "tests/test_budgeter.py", BUDGETER),
+    "retrieval": ("budget_app/retrieval.py", "tests/test_rag.py", RETRIEVAL),
+    "research": ("budget_app/research.py", "tests/test_rag.py", RESEARCH),
+    "graph": ("budget_app/graph.py", "tests/test_rag.py", GRAPH),
     "anonymizer": ("scripts/anonymize_venmo.py", "tests/test_anonymize.py", ANONYMIZER),
 }
 

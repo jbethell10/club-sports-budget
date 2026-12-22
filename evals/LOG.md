@@ -1,7 +1,7 @@
 # Eval and backtest log
 
 Every iteration is recorded here and in `evals/runs.jsonl`, including the ones that were reverted.
-Everything below ran at **$0 with scripted stand-ins, not the real model**. No paid API call has been made.
+The improvement loop below ran at **$0 with scripted stand-ins, not the real model**. The one paid run (2026-12-17, $0.48) is in its own section, "Live run".
 
 ## What is being measured
 
@@ -39,7 +39,7 @@ What this shows:
 ## Honest limits of these numbers
 
 - I wrote the cases and the keyword table. The baselines are not independent of the eval, so absolute scores say
-  little. The real signal is the live-model run, which has not happened.
+  little. The real signal is the live-model run (see "Live run" below).
 - I used test scores to decide the v2b revert, so the test set is no longer pristine for that one decision.
   If it matters, write 20 fresh test cases (ideally from real, anonymized rows) before quoting a final number.
 - 39 cases is small: one case is 2.6 percentage points.

@@ -1,0 +1,26 @@
+{
+  "id": "example-funder",
+  "name": "Example Student Activities Fund (invented)",
+  "sources": ["Invented for demos and evals. Not a real funder."],
+  "verified": false,
+  "note": "Everything here is made up. It pairs with policies/handbooks/example_funder.md so rule search can be shown and scored without publishing a real funder's documents.",
+  "grant": {"min_request_cents": 750000, "max_yoy_increase_pct": 4, "description_max_chars": 240, "source": "Example handbook, section 1"},
+  "accounts": {"2900": "Honoraria", "2910": "Event Services", "2920": "Event Food", "2930": "Marketing", "2940": "Uniforms", "2945": "Storage",
+               "2950": "Supplies", "2955": "Equipment", "2980": "Registration", "2990": "Travel"},
+  "rules": [
+    {"id": "meal_cap", "type": "unit_cap", "accounts": ["2920"], "unit": "meal", "max_cents": 1800, "severity": "error",
+     "message": "Meals are paid up to $18 per student.", "source": "Example rules, item 1"},
+    {"id": "open_events", "type": "open_to_all_required", "accounts": ["2920"], "severity": "error",
+     "message": "Event food is paid only when the event is open to every student.", "source": "Example rules, item 2"},
+    {"id": "no_gifts", "type": "text_match", "accounts": ["*"], "pattern": "\\b(gift|gifts|swag|giveaway|giveaways)\\b", "severity": "error",
+     "message": "Gifts and giveaways are never paid for.", "source": "Example rules, item 3"},
+    {"id": "coaching_review", "type": "text_match", "accounts": ["2900"], "pattern": "\\bcoach(ing|es)?\\b", "severity": "warning",
+     "message": "Coaching fees are paid at the committee's discretion and are often reduced.", "source": "Example rules, item 4"},
+    {"id": "equipment_inventory", "type": "docs_required", "accounts": ["2955"],
+     "message": "Equipment lines need a current inventory list showing what is being replaced.", "source": "Example rules, item 5"},
+    {"id": "travel_quotes", "type": "docs_required", "accounts": ["2990"], "pattern": "(bus|van|charter|hotel|accommodation|flight)",
+     "message": "Vehicles and lodging need two competing quotes.", "source": "Example rules, item 6"},
+    {"id": "competition_approval", "type": "docs_required", "accounts": ["2980"], "pattern": "(tournament|league|competition)",
+     "message": "Tournament and league entries need written approval from the sports office.", "source": "Example rules, item 7"}
+  ]
+}

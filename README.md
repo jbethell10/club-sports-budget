@@ -1,12 +1,17 @@
 # Club Sports Budget
 
-A budget tracker for a club sports team, with an AI agent (coming in milestones 3-5) that categorizes
-transactions, flags anomalies, answers questions and proposes next year's budget. The agent proposes;
-three humans (president, financial officer, advisor) approve. Every number traces to a ledger row.
+A budget tracker for a club sports team, with AI agents that categorize transactions, flag anomalies, and draft next
+year's funding request with the funder's own rule quoted behind each line. The agents propose; people approve. Every
+number traces to a ledger row or a past application, and every quote is checked word for word by code.
 
-**Status: milestone 3 of 6 built, first live eval run 2026-12-17: test 0.947, $0.48.** Ledger, CSV import, budget vs actual, web UI with roles,
-an approval queue (president, then financial officer, then advisor) and a categorization agent verified by code.
-The agent has only been tested with scripted stand-ins ($0). No paid model call has been made. See `evals/LOG.md`.
+**What works today**
+
+- Ledger, CSV import, budget vs actual, and a web UI with roles and a three-step approval queue.
+- A categorization agent. One live run with a real model (2026-12-17, $0.48) got 18 of 19 test cases right. See `evals/LOG.md`.
+- Three budget agents (Accountant, Policy, Skeptic), run live on synthetic and real data. They follow the rules, but so far they have
+  not beaten copying last year's paid lines. See `evals/BUDGET_LOG.md`.
+- A fourth agent, the Researcher, with rule search (RAG) and a LangGraph workflow. **Tested with scripted stand-ins only so far;
+  not yet run with a real model.** See [Rule search and the agent graph](#rule-search-and-the-agent-graph).
 
 ## Setup
 
@@ -56,6 +61,11 @@ The agent endpoint is off unless `AGENT_ENABLED=1` and has run and daily dollar 
 | `scripts/seed_demo.py` | demo DB with two clubs (the second exists to prove scoping) |
 | `budget_app/queue.py` | proposals and the three-step approval; applying is plain code |
 | `budget_app/agent.py` | tool-use loop, read-only tools, proposal tools, code-side verification, spend caps |
+| `budget_app/budgeter.py` | the Accountant, Policy and Skeptic agents, their tools, and what code checks |
+| `budget_app/retrieval.py` | rule search: chunking, embeddings in ChromaDB, BM25, fusion |
+| `budget_app/research.py` | the Researcher agent and the checks on every citation |
+| `budget_app/graph.py` | the LangGraph workflow: order, loops, checkpoints, human approval |
+| `scripts/rag_demo.py` | run the whole team on an invented club, then approve the draft yourself |
 | `evals/` | labeled eval set (dev/test split), scripted baselines, scorer, `LOG.md`, `runs.jsonl` |
 | `docs/web-findings.md` | assumptions checked against public sources, with links |
 | `budget_app/seed.py` | default categories, demo club |
@@ -103,9 +113,61 @@ will be cut; then the Accountant gets one revision pass. Code decides everything
 - Skeptic objections of verified types (`precedent_unfunded`, `exceeds_precedent`, `account_unfunded`) are stored only
   if code confirms them against the funder's real past decisions. Everything else the models write is shown as unverified.
 - Drafts are append-only (revisions and drops are new rows) and are never applied to anything.
-- Tests: 502 pass, including 200 hostile-model runs against the categorizer and 150 against the budget agents. `scripts/mutation_check.py` breaks a safety check on purpose, one line at a time, and confirms the tests fail: 42 of 43 caught across the categorizer, rule checker, budget agents and anonymizer. The one survivor is a provably equivalent mutant (a redundant older check kept as a second guard). The tool refuses to run on uncommitted files and always restores them.
+- Tests: 577 pass, including 200 hostile-model runs against the categorizer, 150 against the budget agents and 60 against the Researcher. `scripts/mutation_check.py` breaks a safety check on purpose, one line at a time, and confirms the tests fail: 42 of 43 caught across the categorizer, rule checker, budget agents and anonymizer. The one survivor is a provably equivalent mutant (a redundant older check kept as a second guard). The tool refuses to run on uncommitted files and always restores them.
 - Evidence of quality: see `evals/BUDGET_LOG.md`. The $0 results use scripted stand-ins and a funder I invented, so
   they prove the machinery, not accuracy. One live run on one synthetic club (2026-12-21, $0.48) passed every check except the Skeptic's objection precision, which rested on only 2 objections; see the log.
+
+## Rule search and the agent graph
+
+Try it (free, runs on your machine; the first run downloads an 80 MB embedding model):
+
+```bash
+.venv/bin/python scripts/rag_demo.py start
+.venv/bin/python scripts/rag_demo.py approve 1 --name "Your Name"
+```
+
+```mermaid
+flowchart LR
+    A[Accountant<br/>drafts lines] --> R[Researcher<br/>finds and quotes rules]
+    R -- "rules still uncited (one retry)" --> R
+    R --> P[Policy<br/>rates each line]
+    P --> S[Skeptic<br/>objects]
+    S -- objections --> V[Accountant<br/>revises once]
+    V --> R
+    S -- nothing to fix --> F[Final checks<br/>plain code]
+    R -- after a revision --> F
+    F --> H{{Person approves<br/>or rejects}}
+```
+
+**Rule search** (`retrieval.py`). The funder's coded rules, its handbook (one chunk per section) and the club's own past lines are
+indexed. A search first filters by funder account and club, then ranks by meaning (local embeddings, ChromaDB) and by words (BM25), and
+fuses the two rankings. Filtering comes first so that another club's history can never be returned, however well it matches.
+
+**Citations** (`research.py`). A citation is stored only if the agent retrieved that source in this stage, the source applies to the
+line's account, and the quote is word for word. "No rule covers this" is refused if a coded rule does, or after fewer than two searches.
+Code cannot tell whether a real quote is *relevant*; that is what the human review is for.
+
+**The graph** (`graph.py`). Every routing decision is ordinary code. State is saved after each step, so a crash resumes without paying
+for finished agents again, and approval can happen days later in a different process. A draft that failed any check cannot be approved.
+Approving only marks the draft; nothing is submitted.
+
+**How good is the search?** `python -m evals.run_retrieval_eval`, 26 questions I wrote, about 6 candidate rules each after filtering:
+
+| Method | Right rule first | In top 3 | MRR |
+|---|---|---|---|
+| Words only (BM25) | 0.46 | 0.58 | 0.52 |
+| Meaning only (embeddings) | **0.88** | 1.00 | **0.94** |
+| Both, fused (used) | 0.73 | 1.00 | 0.86 |
+
+Meaning alone ranks better here, because I worded the questions to avoid the handbook's own words. Both methods always put the right rule in
+the five results an agent sees, so fusion costs nothing in practice, and I kept it for exact terms that embeddings can blur.
+That choice is a judgement, not something this small set proves.
+
+**Limits**
+- The handbook in `policies/handbooks/` and its funder are invented. A real funder's text goes in a private file, passed as `handbook=` to `build_index`.
+- With this few rules, a model could simply be shown all of them. Search starts to pay off with full handbooks and several funders.
+- The scripted Researcher cites the top result without judgement. In the demo it backs the uniforms line with the rule about personal
+  items instead of the one about kit rotation: a real quote, badly chosen. Whether a real model chooses better is untested.
 
 ## Working with real data (kept out of git)
 

@@ -131,3 +131,32 @@ class Skeptic:
                     out.append(ToolCall(f"o{l['line_id']}", "no_objection", {"line_id": l["line_id"], "checked": "no similar cut lines in history"}))
             return _turn(*out)
         return _end()
+
+
+class Researcher:
+    """Searches with the line's own words and cites the top rule plus every coded rule it was told is missing. It takes the
+    first result on trust, which is exactly the judgement a real model is supposed to add."""
+    name = "researcher-scripted"
+
+    def step(self, system, messages, tools):
+        ctx = json.loads(messages[0]["content"])
+        n = _stage(messages)
+        if n == 0:
+            return _turn(ToolCall("l", "list_draft_lines", {}))
+        if n == 1:
+            wanted = set(ctx["lines_to_research"])
+            self.lines = [l for l in _last(messages)["l"]["lines"] if l["line_id"] in wanted]
+            self.gaps = {g["line_id"]: g["uncited_rules"] for g in ctx.get("gaps", [])}
+            return _turn(*[ToolCall(f"s{l['line_id']}", "search_rules", {
+                "query": " ".join([l["description"]] + [r.split(":")[1].replace("_", " ") for r in self.gaps.get(l["line_id"], [])])[:200],
+                "account": l["account"], "limit": 8 if self.gaps else 5}) for l in self.lines])
+        if n == 2:
+            res, out = _last(messages), []
+            for l in self.lines:
+                hits = res[f"s{l['line_id']}"]["results"]
+                gaps = self.gaps.get(l["line_id"])
+                for h in ([x for x in hits if x["source_id"] in gaps] if gaps else hits[:1]):
+                    out.append(ToolCall(f"c{l['line_id']}-{h['source_id']}", "cite_rule", {
+                        "line_id": l["line_id"], "source_id": h["source_id"], "quote": h["text"][:400], "why": "best match for this line's wording"}))
+            return _turn(*out) if out else _end()
+        return _end()

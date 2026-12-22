@@ -132,6 +132,24 @@ def check_line(policy: Policy, line: BudgetLine, index: Optional[int] = None) ->
     return out
 
 
+def governing_rules(policy: Policy, line: BudgetLine) -> list[str]:
+    """Ids of the coded rules that speak to this line, whether it passes them or not. A $12 meal passes the meal cap, but the
+    cap is still the rule behind it. The Researcher must cite every one of these, which gives code a way to check its work."""
+    code, text = account_code(line.account), f"{line.description} {line.event}".lower()
+    out = []
+    for r in policy.rules:
+        if "*" not in r.accounts and code not in r.accounts:
+            continue
+        if r.type == "unit_cap" and not (line.basis and line.basis.unit == r.unit):
+            continue
+        if r.pattern and not re.search(r.pattern, text):
+            continue
+        if r.min_amount_cents is not None and line.amount_cents < r.min_amount_cents:
+            continue
+        out.append(r.id)
+    return out
+
+
 class BudgetCheck(BaseModel):
     total_cents: int
     ceiling_cents: Optional[int]

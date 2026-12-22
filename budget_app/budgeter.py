@@ -490,12 +490,15 @@ def _context(phase: str, conn, draft_id: int, policy: Policy, extra: dict) -> st
 
 
 def _run(conn, account_id, draft_id, policy, model: Model, role: str, system: str, first: str, spent: float,
-         max_turns: int, max_usd: float):
+         max_turns: int, max_usd: float, make_toolbox=None):
+    """One agent, one stage. `make_toolbox(run_id)` lets graph.py hand the agent extra tools (rule search); by default
+    it gets the plain toolbox for its role."""
     run_id = conn.execute("INSERT INTO agent_runs (account_id, model, label) VALUES (?,?,?)",
                           (account_id, model.name, f"{role}:draft{draft_id}")).lastrowid
     conn.commit()
-    tb = BudgetToolbox(conn, account_id, draft_id, policy, run_id, role)
-    status, turns, errors, _, new_spent = tool_loop(conn, model, system, tool_specs(role), tb, first, run_id, 0, spent, max_turns, max_usd)
+    tb = make_toolbox(run_id) if make_toolbox else BudgetToolbox(conn, account_id, draft_id, policy, run_id, role)
+    specs = tb.tool_specs() if make_toolbox else tool_specs(role)
+    status, turns, errors, _, new_spent = tool_loop(conn, model, system, specs, tb, first, run_id, 0, spent, max_turns, max_usd)
     conn.execute("UPDATE agent_runs SET status=?, turns=?, cost_usd=? WHERE id=?", (status, turns, round(new_spent - spent, 4), run_id))
     conn.commit()
     return status, new_spent
