@@ -100,6 +100,8 @@ def test_only_one_run_at_a_time_and_no_review_until_it_is_done(web):
     code, body = web("POST", f"/drafts/{d}/review", decision="reject")
     assert code == 409 and "still being written" in body["detail"]
     assert web("POST", f"/drafts/{d}/continue")[0] == 409
+    code, body = web("PUT", f"/drafts/{d}/justification", text="x")
+    assert code == 409 and "still being written" in body["detail"]
     gate.go.set()
     wait(web, d, "ready_for_review")
     assert web("POST", f"/drafts/{d}/continue")[0] == 409                                     # nothing to continue

@@ -5,7 +5,7 @@ from budget_app import ledger
 from budget_app.api import app
 from budget_app.auth import create_user
 from budget_app.db import connect
-from budget_app.ledger import NewTransaction
+from budget_app.ledger import NewTransaction, semester_of
 from budget_app.seed import create_club
 from datetime import date
 
@@ -112,7 +112,7 @@ def test_import_endpoint_and_reverse(world):
 def test_meta_lists_only_own_club(world):
     client, t, *_ = world
     m = client.get("/api/meta", headers=H(t["advisor"])).json()
-    assert m["semesters"] == ["2025-Fall"] and "Travel" in [c["name"] for c in m["categories"]]
+    assert m["semesters"] == sorted({"2025-Fall", semester_of(date.today())}) and "Travel" in [c["name"] for c in m["categories"]]
 
 
 # ---- approval queue and agent endpoints -----------------------------------------------------------

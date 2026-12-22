@@ -45,7 +45,8 @@ POLICY = [
     ("arithmetic check inverted", "b.units * b.unit_cents != line.amount_cents", "b.units * b.unit_cents == line.amount_cents"),
     ("member-only check inverted", "line.open_to_all is False", "line.open_to_all is True"),
     ("unknown account allowed", "if code not in policy.accounts:", "if False:"),
-    ("growth cap ignored", "prior_award_cents * (100 + g.max_yoy_increase_pct) // 100", "prior_award_cents * 100 // 100"),
+    ("growth cap ignored", "prior_award_cents * (100 + pct) // 100", "prior_award_cents * 100 // 100"),
+    ("yearly maximum ignored", "if g.max_request_cents is not None and total > g.max_request_cents:", "if False:"),
     ("justification ignored", "if increase_justification.strip():", "if False:"),
     ("document threshold ignored", "if r.min_amount_cents is not None and line.amount_cents < r.min_amount_cents:\n                continue\n            if r.pattern",
      "if False:\n                continue\n            if r.pattern"),
@@ -71,8 +72,8 @@ BUDGETER = [
     ("incomplete runs reported as fine", 'complete = all(s == "done" for s in statuses.values()) and "policy" in statuses and "skeptic" in statuses', "complete = True"),
     ("replaced lines still current", "(SELECT replaces_id FROM draft_lines WHERE draft_id=? AND replaces_id IS NOT NULL)",
      "(SELECT replaces_id FROM draft_lines WHERE draft_id=? AND 0)"),
-    ("export not scoped to the account", '"SELECT 1 FROM budget_drafts WHERE id=? AND account_id=?", (draft_id, account_id)',
-     '"SELECT 1 FROM budget_drafts WHERE id=? AND 1=1", (draft_id,)'),
+    ("export not scoped to the account", '"SELECT justification FROM budget_drafts WHERE id=? AND account_id=?", (draft_id, account_id)',
+     '"SELECT justification FROM budget_drafts WHERE id=? AND 1=1", (draft_id,)'),
 ]
 ANONYMIZER = [
     ("notes not scrubbed", 'return name_re.sub("[name]", note) if name_re else note', "return note"),
@@ -112,17 +113,55 @@ GRAPH = [
 DRAFTING = [
     ("another club can see a draft", '"SELECT * FROM budget_drafts WHERE id=? AND account_id=?", (draft_id, account_id)', '"SELECT * FROM budget_drafts WHERE id=? AND 1=1", (draft_id,)'),
     ("two runs at once", "        if busy:\n", "        if False:\n"),
-    ("review while agents are working", "    if (db_path, draft_id) in _active:\n", "    if False:\n"),
+    ("review while agents are working", "    if (db_path, draft_id) in _active:\n        raise NotNow(f\"draft {draft_id} is still being written\")\n    # Only", "    # Only"),
+    ("edits while agents are working", "        if (db_path, draft_id) in _active:\n            raise NotNow(f\"draft {draft_id} is still being written\")\n        try:", "        try:"),
     ("finished draft can be continued", 'or row["status"] != "building"', ""),
+    ("raw error shown to the officer", 'return "Something unexpected went wrong. The window the app runs in has the details."', "return str(e)"),
+    ("draft started from nothing", "if not past and not conn.execute(", "if False and not conn.execute("),
+]
+CLUBS = [
+    ("setup can be repeated", "        if not needs_setup(conn):\n", "        if False:\n"),
+    ("unknown rules pack accepted at setup", "    load_policy_id(policy_id)                       # an unknown pack fails before anything is written\n", ""),
+    ("old funder's document kept", "old if old.policy_id == policy_id else ClubSettings(policy_id=policy_id)", "old.model_copy(update={'policy_id': policy_id})"),
+    ("officer can remove themselves", "if user_id == by_user_id:", "if False:"),
+]
+EDITS = [
+    ("finished drafts can be changed", 'if d["status"] not in EDITABLE:', "if False:"),
+    ("rules not attached to a person's line", "for rid in governing_rules(self.policy, line):", "for rid in []:"),
+    ("citations kept when the account changes or lost when it doesn't", 'if old and old["account_code"] == line.account:', "if False:"),
+    ("unconfirmed lines pass", "whole_check(conn, draft_id, policy).ok and not unsettled(conn, draft_id, policy)", "whole_check(conn, draft_id, policy).ok"),
+    ("whole-request problems ignored", "good = ids and whole_check(conn, draft_id, policy).ok and", "good = ids and"),
+    ("unfinished run approved after one confirmation", "if was == \"incomplete\" and not (ids and ids <= set(confirmed(conn, draft_id))):", "if was == \"incomplete\" and not (ids and confirmed(conn, draft_id)):"),
+]
+PRIVACY = [
+    ("names reach the agents", 'r["counterparty"] = self.alias.get(r["counterparty"], self.text(r["counterparty"])) if venmo else self.text(r["counterparty"])', "pass"),
+    ("first names left in notes", "self._parts if venmo else None", "None"),
+    ("first names blanked everywhere", "self._parts if venmo else None", "self._parts"),
+    ("contacts left in", 's = _PHONE.sub("[contact]", _EMAIL.sub("[contact]", scrub_names(s)[0]))', "pass"),
+]
+IMPORTER = [
+    ("bank transfers counted as spending", 'in ("standard transfer", "instant transfer"):', "in ():"),
+    ("pending payments counted", 'if status.lower() != "complete":', "if False:"),
+    ("spending sign lost", "cents = -cents if c.amount_means_spending else cents", "pass"),
+    ("bracketed amounts read as positive", 'cleaned = "-" + cleaned[1:-1]', "cleaned = cleaned[1:-1]"),
+]
+GUIDELINES = [
+    ("scans accepted", "if len(text.split()) < 50:", "if False:"),
+    ("sign-in page saved as guidelines", 'if "text/html" in r.headers.get("content-type", ""):', "if False:"),
 ]
 TARGETS = {
     "categorizer": ("budget_app/agent.py", "tests/test_agent.py tests/test_langchain_agent.py", CATEGORIZER),
-    "policy": ("budget_app/policy.py", "tests/test_policy.py", POLICY),
+    "policy": ("budget_app/policy.py", "tests/test_policy.py tests/test_real_club.py", POLICY),
     "budgeter": ("budget_app/budgeter.py", "tests/test_budgeter.py", BUDGETER),
-    "drafting": ("budget_app/drafting.py", "tests/test_drafts_api.py", DRAFTING),
+    "drafting": ("budget_app/drafting.py", "tests/test_drafts_api.py tests/test_real_club.py", DRAFTING),
     "retrieval": ("budget_app/retrieval.py", "tests/test_rag.py", RETRIEVAL),
     "research": ("budget_app/research.py", "tests/test_rag.py", RESEARCH),
     "graph": ("budget_app/graph.py", "tests/test_rag.py", GRAPH),
+    "clubs": ("budget_app/clubs.py", "tests/test_real_club.py", CLUBS),
+    "edits": ("budget_app/edits.py", "tests/test_real_club.py", EDITS),
+    "privacy": ("budget_app/privacy.py", "tests/test_real_club.py", PRIVACY),
+    "importer": ("budget_app/importer.py", "tests/test_importer.py tests/test_real_club.py", IMPORTER),
+    "guidelines": ("budget_app/guidelines.py", "tests/test_real_club.py", GUIDELINES),
     "anonymizer": ("scripts/anonymize_venmo.py", "tests/test_anonymize.py", ANONYMIZER),
 }
 

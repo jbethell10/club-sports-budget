@@ -32,6 +32,7 @@
   input.amt { width:90px; text-align:right; }
   .msg { padding:8px 12px; border-radius:6px; margin-bottom:12px; background:#eef3ff; }
   .msg.err { background:#fdecea; color:var(--red); }
+  .msg.top { position:sticky; top:8px; z-index:1; border:1px solid var(--line); }
   .mute { color:var(--mute); }
   .tag { font-size:11px; padding:1px 6px; border-radius:10px; background:var(--line); color:var(--mute); }
   .tag.warn { background:#fff1d6; color:#8a5a00; }
@@ -50,8 +51,15 @@
   .tag.ok { background:#e6f4ea; color:var(--green); }
   button.main { background:var(--accent); border-color:var(--accent); color:#fff; }
   button:focus-visible, a:focus-visible, summary:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
-  #login { max-width:480px; margin:80px auto; }
-  #login input { width:100%; margin:8px 0; }
+  #login { max-width:520px; margin:60px auto; }
+  #login input, #login select { width:100%; margin:4px 0 12px; }
+  label.field { display:block; color:var(--mute); font-size:12px; }
+  label.field > :not(span) { display:block; margin-top:3px; font-size:14px; color:var(--ink); width:100%; }
+  .form { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin:10px 0; }
+  .form .wide { grid-column:1 / -1; }
+  textarea { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  code.code { display:block; padding:10px; background:var(--bg); border:1px solid var(--line); border-radius:6px; overflow-wrap:anywhere; user-select:all; }
+  .scroll { overflow-x:auto; }
 </style>
 </head>
 <body>
@@ -71,7 +79,7 @@ const h = (tag, attrs = {}, ...kids) => {
   return el;
 };
 const usd = c => (c < 0 ? "-" : "") + "$" + (Math.abs(c) / 100).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
-const state = { token: localStorage.getItem("token"), me: null, meta: null, tab: "budget", semester: null,
+const state = { token: localStorage.getItem("token"), me: null, meta: null, setup: null, newCode: null, edit: null, imp: null, tab: "budget", semester: null,
                 filter: { category: "", uncategorized: false }, msg: null, draft: null };
 
 async function api(path, opts = {}) {
@@ -89,18 +97,81 @@ const attempt = async fn => { try { await fn(); } catch (e) { say(e.message, tru
 async function load() {
   state.me = await api("/me");
   state.meta = await api("/meta");
-  if (!state.semester) state.semester = state.meta.semesters.at(-1) || null;
+  if (!state.meta.semesters.includes(state.semester)) state.semester = state.meta.semesters.at(-1);
   render();
 }
 
+const field = (label, input, wide) => h("label", { class: "field" + (wide ? " wide" : "") }, label, input);
+const signIn = code => { state.token = code; localStorage.setItem("token", code); state.me = null; state.msg = null; attempt(load); };
+const base64 = file => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result.split(",")[1] ?? ""); r.onerror = () => bad(new Error("couldn't read that file")); r.readAsDataURL(file); });
+const ROLE_NAMES = { president: "President", financial_officer: "Financial officer", advisor: "Advisor (can view)", member: "Member (can view)" };
+
+// A sign-in code is shown once, right after it is made.
+function codeView() {
+  const { code, who, mine } = state.newCode;
+  return h("div", { class: "card" }, h("h3", { style: "margin-top:0" }, mine ? "Save your sign-in code" : `Sign-in code for ${who}`),
+    h("p", {}, mine ? "You need this to sign in on another browser. It can't be shown again, so put it in your password manager."
+      : "Give this to them. It can't be shown again. It only works on this copy of the app."),
+    h("code", { class: "code" }, code),
+    h("div", { class: "row", style: "margin:12px 0 0" }, h("button", { class: "act main", onclick: () => { state.newCode = null; render(); } }, "I've saved it")));
+}
+
+function setupView() {
+  const club = h("input", { maxlength: 100, placeholder: "Stanford Men's Rugby" }), person = h("input", { maxlength: 80 });
+  const role = h("select", {}, ["financial_officer", "president"].map(r => h("option", { value: r }, ROLE_NAMES[r])));
+  const about = h("p", { class: "mute" }), packs = state.setup.packs;
+  const funder = h("select", { onchange: () => { about.textContent = packs.find(p => p.id === funder.value).note; } }, packs.map(p => h("option", { value: p.id }, p.name)));
+  about.textContent = packs[0]?.note ?? "";
+  const err = h("div", { role: "alert" });
+  return h("div", { id: "login", class: "card" }, h("h2", {}, "Set up your club"),
+    h("p", { class: "mute" }, "This copy belongs to one club. Everything you add stays in a database on this computer."),
+    field("Club name", club), field("Your name", person), field("Your role", role), field("Who funds you?", funder), about, err,
+    h("button", { class: "act main", onclick: async () => {
+      try {
+        state.token = null;
+        const r = await api("/setup", { method: "POST", body: { club: club.value.trim(), person: person.value.trim(), role: role.value, policy_id: funder.value } });
+        state.newCode = { code: r.code, mine: true }; state.tab = "club"; signIn(r.code);
+      } catch (e) { err.replaceChildren(h("div", { class: "msg err" }, club.value.trim().length < 2 || person.value.trim().length < 2 ? "Enter your club's name and your name." : e.message)); }
+    } }, "Create my club"));
+}
+
+async function clubView() {
+  const c = await api("/club"), w = state.me.can_write;
+  const pick = h("select", { "aria-label": "Funder" }, (c.packs.some(p => p.id === c.funder.id) ? c.packs : [c.funder, ...c.packs]).map(p => h("option", { value: p.id, selected: p.id === c.funder.id }, p.name)));
+  const file = h("input", { type: "file", accept: ".pdf,.txt,.md", "aria-label": "Guidelines file" });
+  const name = h("input", { placeholder: "Name", maxlength: 80, "aria-label": "Name" });
+  const role = h("select", { "aria-label": "Role" }, Object.entries(ROLE_NAMES).map(([k, v]) => h("option", { value: k }, v)));
+  return [
+    h("div", { class: "card" }, h("h3", { style: "margin-top:0" }, "Funding rules"),
+      w ? h("div", { class: "row" }, pick, h("button", { class: "act", onclick: () => attempt(async () => {
+        if (pick.value === c.funder.id) throw new Error("that is already your funder");
+        await api("/club/funder", { method: "PUT", body: { policy_id: pick.value } }); say("Funder changed. New drafts will follow its rules."); }) }, "Change funder")) : h("p", {}, c.funder.name),
+      h("p", {}, `${c.funder.rules} rules are checked by code on every line. `, h("span", { class: "mute" }, c.funder.note)),
+      h("h4", {}, "The funder's own guidelines"),
+      h("p", {}, c.guidelines ? `Using: ${c.guidelines.name} (${c.guidelines.words.toLocaleString()} words). The Researcher searches it and quotes it word for word.`
+        : "Not added yet. With the full document, the AI team can find and quote rules that aren't among the coded ones."),
+      w ? h("div", { class: "row" },
+        c.funder.guidelines_url ? h("button", { class: "act", onclick: e => { e.target.disabled = true; attempt(async () => { const r = await api("/club/guidelines/download", { method: "POST" }); say(`Downloaded ${r.words.toLocaleString()} words. Check that it is this year's version.`); }); } }, "Download the public version") : null,
+        c.funder.guidelines_url ? h("a", { class: "link", href: c.funder.guidelines_url, target: "_blank", rel: "noopener" }, "Read it") : null,
+        file, h("button", { class: "act", onclick: () => attempt(async () => {
+          if (!file.files[0]) throw new Error("choose a PDF or text file first");
+          const r = await api("/club/guidelines", { method: "POST", body: { filename: file.files[0].name, data_base64: await base64(file.files[0]) } }); say(`Saved ${r.words.toLocaleString()} words.`); }) }, "Upload"),
+        c.guidelines ? h("button", { class: "act", onclick: () => attempt(async () => { await api("/club/guidelines", { method: "DELETE" }); say("Guidelines removed."); }) }, "Remove") : null) : null),
+    h("div", { class: "card" }, h("h3", { style: "margin-top:0" }, "People"),
+      h("table", {}, c.people.map(p => h("tr", {}, h("td", {}, p.name), h("td", {}, ROLE_NAMES[p.role]), h("td", { class: "num" }, w && p.id !== state.me.id ? h("button", { class: "act", onclick: () => {
+        if (confirm(`Remove ${p.name}? Their sign-in code stops working.`)) attempt(async () => { await api("/club/people/" + p.id, { method: "DELETE" }); say(`${p.name} removed.`); }); } }, "Remove") : p.id === state.me.id ? h("span", { class: "mute" }, "you") : null)))),
+      w ? h("div", { class: "row", style: "margin:12px 0 0" }, name, role, h("button", { class: "act", onclick: () => attempt(async () => {
+        const who = name.value.trim(); if (who.length < 2) throw new Error("enter their name");
+        const r = await api("/club/people", { method: "POST", body: { name: who, role: role.value } }); state.newCode = { code: r.code, who }; state.msg = null; render(); }) }, "Add person")) : null)];
+}
+
 function loginView() {
-  const input = h("input", { placeholder: "Paste your token", type: "password" });
+  const input = h("input", { placeholder: "Sign-in code", type: "password", "aria-label": "Sign-in code" });
   return h("div", { id: "login", class: "card" },
     h("h2", {}, "Club Sports Budget"),
-    h("p", { class: "mute" }, "Paste a token from .dev/tokens.json (made by scripts/seed_demo.py)."),
+    h("p", { class: "mute" }, "Paste your sign-in code. Lost it? Stop the app and run: python -m budget_app --new-code \"Your Name\""),
     input,
-    h("button", { class: "act", onclick: () => { state.token = input.value.trim(); localStorage.setItem("token", state.token);
-      state.msg = null; attempt(load); } }, "Sign in"),
+    h("button", { class: "act", onclick: () => { if (input.value.trim()) signIn(input.value.trim()); } }, "Sign in"),
     state.msg ? h("div", { class: "msg err" }, state.msg.text) : null);
 }
 
@@ -143,6 +214,41 @@ async function budgetView() {
     ...sections];
 }
 
+const FORMATS = { grant_stanford: "a Granted account export", venmo: "a Venmo statement", university_transfers: "a university transfers report" };
+const readCsv = async file => { const b = await file.arrayBuffer(); try { return new TextDecoder("utf-8", { fatal: true }).decode(b); } catch { return new TextDecoder("windows-1252").decode(b); } };
+
+// Two steps: look at the file first, then import. An unknown file asks which column is which.
+function importView() {
+  const imp = state.imp;
+  const file = h("input", { type: "file", accept: ".csv", "aria-label": "Spending CSV", onchange: () => attempt(async () => {
+    const f = file.files[0]; if (!f) return;
+    if (/\.xlsx?$/i.test(f.name)) throw new Error("that is an Excel file; in Excel or Google Sheets, save it as CSV first");
+    const text = await readCsv(f), info = await api("/import/inspect", { method: "POST", body: { csv_text: text } });
+    const like = (...words) => info.columns.find(c => words.some(w => c.toLowerCase().includes(w))) ?? "";
+    const out = like("debit", "withdraw", "money out", "paid out"), inn = like("credit", "deposit", "money in", "paid in");
+    state.imp = { name: f.name, text, info, cols: { date: like("date"), description: like("description", "memo", "details", "note", "name"), amount: out ? "" : like("amount", "total", "cost"), money_out: out, money_in: out ? inn : "", amount_means_spending: false } };
+    state.msg = null; render(); }) });
+  if (!imp) return h("div", { class: "row" }, h("b", {}, "Import a CSV"), file, h("span", { class: "mute" }, "Venmo, a university account, a bank or any spreadsheet saved as CSV"));
+  const pick = (key, label, optional) => field(label, h("select", { onchange: e => { imp.cols[key] = e.target.value; } },
+    h("option", { value: "" }, optional ? "(none)" : "Choose"), imp.info.columns.map(c => h("option", { value: c, selected: c === imp.cols[key] }, c))));
+  const custom = imp.info.format === null;
+  return h("div", {}, h("p", {}, h("b", {}, imp.name), custom ? `: ${imp.info.rows} rows. Which column is which?` : `: ${imp.info.rows} rows, looks like ${FORMATS[imp.info.format]}.`),
+    custom ? [h("div", { class: "scroll" }, h("table", {}, h("tr", {}, imp.info.columns.map(c => h("th", {}, c))), imp.info.sample.map(r => h("tr", {}, imp.info.columns.map(c => h("td", {}, r[c])))))),
+      h("div", { class: "form" }, pick("date", "Date"), pick("description", "Description"), pick("amount", "Amount (one column)", true), pick("money_out", "or money out", true), pick("money_in", "and money in", true)),
+      h("label", {}, h("input", { type: "checkbox", checked: imp.cols.amount_means_spending, onchange: e => { imp.cols.amount_means_spending = e.target.checked; } }), " Every row is money the club spent (the amounts have no minus sign)")] : null,
+    h("div", { class: "row", style: "margin-top:12px" }, h("button", { class: "act main", onclick: () => attempt(async () => {
+      const c = imp.cols;
+      if (custom && (!c.date || !c.description || !(c.amount || c.money_out || c.money_in))) throw new Error("choose the date, the description and an amount column");
+      const columns = custom ? { ...c, amount: c.amount || null, money_out: c.money_out || null, money_in: c.money_in || null } : null;
+      const r = await api("/import", { method: "POST", body: { format: imp.info.format ?? "custom", csv_text: imp.text, columns } });
+      if (r.added || r.duplicates) state.imp = null;
+      await reloadMeta(); state.filter = { category: "", uncategorized: false };
+      say(`Added ${r.added} rows and sorted ${r.labeled} into categories by keyword. ` + (r.duplicates ? `${r.duplicates} were already here. ` : "") + (r.skipped ? `${r.skipped} weren't settled payments. ` : "")
+        + (r.errors.length ? `${r.errors.length} couldn't be read: ${r.errors.slice(0, 3).join("; ")}` : ""), r.errors.length > 0); }) }, "Import"),
+      h("button", { class: "act", onclick: () => { state.imp = null; state.msg = null; render(); } }, "Cancel")));
+}
+const reloadMeta = async () => { state.meta = await api("/meta"); if (!state.meta.semesters.includes(state.semester)) state.semester = state.meta.semesters.at(-1); };
+
 async function txnView() {
   const f = state.filter, w = state.me.can_write;
   const q = new URLSearchParams({ semester: state.semester });
@@ -154,8 +260,6 @@ async function txnView() {
     state.meta.categories.map(c => h("option", { value: c.name, selected: c.name === f.category }, c.name)));
   const unc = h("input", { type: "checkbox", checked: f.uncategorized, onchange: e => { f.uncategorized = e.target.checked; render(); } });
   const date = h("input", { type: "date" }), desc = h("input", { placeholder: "Description" }), amt = h("input", { class: "amt", placeholder: "-45.00" });
-  const fmt = h("select", {}, h("option", { value: "grant_stanford" }, "Grant Stanford CSV"), h("option", { value: "venmo" }, "Venmo CSV"));
-  const file = h("input", { type: "file", accept: ".csv" });
   const tools = w ? h("div", { class: "card" },
     h("div", { class: "row" }, h("b", {}, "Add"), date, desc, amt, h("span", { class: "mute" }, "negative = money out"),
       h("button", { class: "act", onclick: () => attempt(async () => {
@@ -163,11 +267,7 @@ async function txnView() {
         if (!date.value || !desc.value.trim() || !Number.isFinite(cents)) throw new Error("date, description and a numeric amount are required");
         await api("/transactions", { method: "POST", body: { posted_on: date.value, amount_cents: cents, description: desc.value.trim(), source: "manual" } });
         say("Transaction added."); }) }, "Add")),
-    h("div", { class: "row" }, h("b", {}, "Import"), fmt, file,
-      h("button", { class: "act", onclick: () => attempt(async () => {
-        if (!file.files[0]) throw new Error("choose a CSV file first");
-        const r = await api("/import", { method: "POST", body: { format: fmt.value, csv_text: await file.files[0].text() } });
-        say(`Imported ${r.added}, skipped ${r.duplicates} duplicates` + (r.errors.length ? `, ${r.errors.length} bad rows: ${r.errors.slice(0, 3).join("; ")}` : "."), r.errors.length > 0); }) }, "Import"))) : null;
+    importView()) : null;
   return [tools,
     h("div", { class: "card" },
       h("div", { class: "row" }, catSel, h("label", {}, unc, " uncategorized only"), h("span", { class: "mute" }, rows.length + " rows")),
@@ -216,7 +316,7 @@ async function approvalsView() {
       h("button", { class: "act", onclick: () => attempt(async () => {
         const r = await api("/agent/run", { method: "POST" });
         say(`Agent run #${r.run_id}: ${r.status}, ${r.proposals} proposals, $${r.cost_usd.toFixed(2)}.`); }) }, "Run agent on uncategorized rows"),
-      h("span", { class: "mute" }, "Paid model call; off unless the server sets AGENT_ENABLED=1."))) : null,
+      h("span", { class: "mute" }, "A paid model call, using your API key. Only needed for rows the keyword rules couldn't sort."))) : null,
     h("h3", {}, `Waiting for approval (${pending.length})`),
     ...(pending.length ? cards : [h("p", { class: "mute" }, "Nothing pending.")]),
     h("div", { class: "card" }, h("h3", {}, "Agent runs and trace"),
@@ -232,6 +332,7 @@ const STATES = { working: ["Agents working", "warn"], interrupted: ["Interrupted
 const stateTag = s => h("span", { class: "tag " + (STATES[s]?.[1] ?? "") }, STATES[s]?.[0] ?? s);
 const AGENTS = { accountant: ["Accountant", "drafts lines"], researcher: ["Researcher", "finds and quotes rules"],
   policy: ["Policy", "rates each line"], skeptic: ["Skeptic", "looks for problems"] };
+const EDITABLE = ["ready_for_review", "needs_attention", "incomplete"];
 let poll = null;
 
 function stepsView(d) {
@@ -249,7 +350,44 @@ function stepsView(d) {
   return h("div", { class: "steps" }, boxes);
 }
 
-function lineView(l) {
+// ---- a person's own changes to a draft ----
+const dollars = s => { const c = Math.round(parseFloat(String(s).replace(/[$,\s]/g, "")) * 100); return Number.isFinite(c) ? c : null; };
+const change = (d, path, method, body, text) => attempt(async () => { await api(`/drafts/${d.id}${path}`, { method, body }); state.edit = null; say(text); });
+
+function openForm(d, l) {
+  state.edit = { draft: d.id, line: l?.id ?? null, v: { account: l?.account ?? "", description: l?.description ?? "", event: l?.event ?? "", amount: l ? (l.amount_cents / 100).toFixed(2) : "",
+    units: l?.basis?.units ?? "", unit: l?.basis?.unit ?? "", price: l?.basis ? (l.basis.unit_cents / 100).toFixed(2) : "", open: l?.open_to_all == null ? "" : String(l.open_to_all) } };
+  state.msg = null; render();
+}
+
+function formView(d) {
+  const v = state.edit.v, amount = h("input", { value: v.amount, inputmode: "decimal", oninput: e => { v.amount = e.target.value; } });
+  const sum = () => { const p = dollars(v.price), n = parseInt(v.units); if (p != null && n > 0) { v.amount = (p * n / 100).toFixed(2); amount.value = v.amount; } };
+  const text = (key, more = {}, after) => h("input", { value: v[key], ...more, oninput: e => { v[key] = e.target.value; after?.(); } });
+  const left = h("span", {}, `${240 - v.description.length} characters left`);
+  return h("div", { class: "line" }, h("b", {}, state.edit.line ? "Change this line" : "Add a line"),
+    h("div", { class: "form" },
+      field("Account", h("select", { onchange: e => { v.account = e.target.value; } }, h("option", { value: "" }, "Choose"), Object.entries(d.accounts).map(([k, n]) => h("option", { value: k, selected: k === v.account }, `${k} ${n}`)))),
+      field("Event name", text("event", { maxlength: 120 })),
+      field("Open to all students?", h("select", { onchange: e => { v.open = e.target.value; } }, [["", "Not sure"], ["true", "Yes"], ["false", "No"]].map(([k, n]) => h("option", { value: k, selected: k === v.open }, n)))),
+      field(h("span", {}, "Description, as the funder will read it (", left, ")"), h("textarea", { rows: 2, maxlength: 240, oninput: e => { v.description = e.target.value; left.textContent = `${240 - v.description.length} characters left`; } }, v.description), true),
+      field("How many", text("units", { inputmode: "numeric" }, sum)), field("Of what", text("unit", { list: "units", placeholder: "game, night, student", maxlength: 30 })), field("Price for each ($)", text("price", { inputmode: "decimal" }, sum)), field("Total ($)", amount)),
+    h("datalist", { id: "units" }, d.units.map(u => h("option", { value: u }))),
+    h("p", { class: "mute" }, "Fill in the count and price where you can: that is how the per-item limits get checked."),
+    h("div", { class: "row" }, h("button", { class: "act main", onclick: () => attempt(async () => {
+      const cents = dollars(v.amount), n = parseInt(v.units), p = dollars(v.price);
+      if (!v.account || !v.description.trim() || !(cents > 0)) throw new Error("choose an account and enter a description and a total");
+      const some = [v.units, v.unit.trim(), v.price].filter(Boolean).length;
+      if (some && (some < 3 || !(n > 0) || p == null)) throw new Error("fill in the count, what it counts and the price for each, or leave all three empty");
+      await api(`/drafts/${d.id}/lines` + (state.edit.line ? "/" + state.edit.line : ""), { method: state.edit.line ? "PUT" : "POST", body: { account: v.account, description: v.description.trim(), event: v.event.trim(), amount_cents: cents,
+        basis: some ? { unit: v.unit.trim(), units: n, unit_cents: p } : null, open_to_all: v.open === "" ? null : v.open === "true" } });
+      state.edit = null; say("Saved. The total and the checks are up to date."); }) }, "Save"),
+      h("button", { class: "act", onclick: () => { state.edit = null; state.msg = null; render(); } }, "Cancel")));
+}
+
+function lineView(d, l) {
+  const canEdit = state.me.can_write && EDITABLE.includes(d.state);
+  if (canEdit && state.edit?.draft === d.id && state.edit.line === l.id) return formView(d);
   const say = { assessment: "Policy", objection: "Skeptic objected", no_objection: "Skeptic found nothing wrong", revision: "Accountant changed this" };
   const all = l.notes.filter(n => n.author === "code" && n.kind === "finding");
   const mark = n => h("span", { class: "tag " + (n.severity === "document" ? "" : "warn") }, n.severity === "document" ? "Paperwork" : "Check");
@@ -261,11 +399,18 @@ function lineView(l) {
   return h("div", { class: "line" },
     h("div", { class: "top" }, h("span", {}, l.description), h("span", {}, usd(l.amount_cents))),
     h("div", { class: "mute" }, `${l.account} ${l.account_name} · ${l.event} `, likely ? h("span", { class: "tag" }, "chance of funding: " + likely) : null, " ",
-      objections ? h("span", { class: "tag warn" }, objections + (objections > 1 ? " objections" : " objection")) : null),
+      objections ? h("span", { class: "tag warn" }, objections + (objections > 1 ? " objections" : " objection")) : null, " ",
+      l.edited_by ? h("span", { class: "tag" }, "edited by " + l.edited_by) : null, " ", l.confirmed_by ? h("span", { class: "tag ok" }, "checked by " + l.confirmed_by) : null),
+    l.basis ? h("div", { class: "mute" }, `${l.basis.units.toLocaleString()} × ${usd(l.basis.unit_cents)} per ${l.basis.unit}`) : null,
     l.citations.map(c => h("blockquote", {}, c.quote, h("div", { class: "mute" }, c.source, " ", quoted(c) ? mark(quoted(c)) : null))),
     l.no_rule_found ? h("p", {}, h("span", { class: "tag warn" }, "No rule found"), " Ask the funder before submitting this line.") : null,
     checks.map(n => h("div", {}, mark(n), " ", n.text)),
+    canEdit && l.needs_confirmation ? h("p", {}, h("span", { class: "tag warn" }, "Needs you"), " The agents didn't finish checking this line against the rules. Read the funder's rules, then confirm it or change it.") : null,
+    canEdit ? h("div", { class: "row", style: "margin:8px 0 0" }, h("button", { class: "act", onclick: () => openForm(d, l) }, "Change"),
+      h("button", { class: "act", onclick: () => { if (confirm("Remove this line from the request?")) change(d, "/lines/" + l.id, "DELETE", undefined, "Line removed."); } }, "Remove"),
+      l.needs_confirmation || (l.no_rule_found && !l.confirmed_by) ? h("button", { class: "act", onclick: () => change(d, `/lines/${l.id}/confirm`, "POST", undefined, "Confirmed. Your name is kept with that line.") }, "I've checked this line") : null) : null,
     h("details", {}, h("summary", {}, "What the agents said (not checked by code)"),
+      !l.reason_unverified && !l.citations.length && !talk.length ? h("p", {}, "Nothing: a person wrote this line.") : null,
       l.reason_unverified ? h("p", {}, h("b", {}, "Accountant: "), l.reason_unverified) : null,
       l.citations.map(c => h("p", {}, h("b", {}, "Researcher: "), c.why_unverified)),
       talk.map(n => h("p", {}, h("b", {}, say[n.kind] + (n.kind === "objection" && n.verified ? " (backed by past decisions)" : "") + ": "), n.text))));
@@ -280,42 +425,56 @@ async function draftsView() {
   const go = (path, body, text) => attempt(async () => { const r = await api(path, { method: "POST", body }); if (r.id) state.draft = r.id; if (text) say(text); else { state.msg = null; render(); } });
   const cycle = h("input", { placeholder: "2026-2027", "aria-label": "Year of the application", style: "width:110px" });
   const file = h("input", { type: "file", accept: ".csv", "aria-label": "Past application CSV" });
+  const award = h("input", { class: "amt", inputmode: "decimal", "aria-label": "Last year's award" });
+  const can = all.last_application || all.spending_rows;
   const top = h("div", { class: "card" },
     h("div", { class: "row" },
-      w ? h("button", { class: "act main", disabled: busy || !all.last_application, onclick: () => {
-        if (!all.live || confirm("This uses a paid AI model. Start the draft?")) { say("Starting the agents. The first run can take a minute to load the search model."); go("/drafts", undefined, null); } } }, "Draft next year's request") : null,
+      w ? h("button", { class: "act main", disabled: busy || !can || all.needs_key, onclick: () => {
+        const prior = all.last_application || !award.value.trim() ? undefined : dollars(award.value);
+        if (prior === null) { say("enter last year's award as a dollar amount, or leave it empty", true); return; }
+        if (!all.live || confirm(`This uses your Anthropic account and stops at $${all.cap_usd.toFixed(2)}. It takes several minutes. Start?`)) { say("Starting the agents. The first run can take a minute to load the search model."); go("/drafts", prior ? { prior_award_cents: prior } : undefined, null); } } }, `Draft the ${all.cycle} request`) : null,
+      w && !all.last_application && all.spending_rows ? h("label", { class: "mute" }, "Last year's award, if you know it: $", award) : null,
       all.drafts.length > 1 ? h("select", { "aria-label": "Choose a draft", onchange: e => { state.draft = +e.target.value; state.msg = null; render(); } },
         all.drafts.map(x => h("option", { value: x.id, selected: x.id === state.draft }, `Draft ${x.id} · ${STATES[x.state]?.[0] ?? x.state}`))) : null),
-    h("div", { class: "mute" }, all.last_application ? `Based on the ${all.last_application.cycle} application (${usd(all.last_application.award_cents)} awarded) and the rules of: ${all.funder}.`
-      : "Import a past application to begin. The agents work from what the funder decided last time."),
-    all.live ? h("div", { class: "mute" }, `Live model: ${all.model}. Each draft costs money, up to the server's cap.`)
+    h("div", { class: "mute" }, all.last_application ? `Based on the ${all.last_application.cycle} application (${usd(all.last_application.award_cents)} awarded), ${all.spending_rows} spending rows and the rules of: ${all.funder}.`
+      : all.spending_rows ? `Based on ${all.spending_rows} spending rows and the rules of: ${all.funder}. A past application makes the draft better, because it shows what the funder really pays for.`
+      : "To begin, import a past application below, or your spending under Transactions."),
+    all.needs_key ? h("p", {}, h("span", { class: "tag warn" }, "No API key"), " The AI team needs one. Stop the app, start it again and paste your key when it asks.") : null,
+    !all.guidelines && !all.needs_key && all.live ? h("p", {}, h("span", { class: "tag warn" }, "Tip"), " Add the funder's guidelines under ", h("a", { class: "link", onclick: () => { state.tab = "club"; state.msg = null; render(); } }, "Club settings"), " first, so the agents can quote them.") : null,
+    all.needs_key ? null : all.live ? h("div", { class: "mute" }, `Model: ${all.model}. Each draft costs money, up to $${all.cap_usd.toFixed(2)}. Your spending descriptions and past lines are sent to Anthropic; names from Venmo are replaced first.`)
       : h("div", { class: "mute" }, "Practice mode: free scripted agents that follow fixed steps. They show how the team works, not how good its judgement is."),
     w ? h("details", {}, h("summary", {}, "Import a past application"),
-      h("p", { class: "mute" }, "A CSV with the columns Account, Line Description, Event Name, Requested Amount and Approved Amount."),
+      h("p", { class: "mute" }, "Save the line table as CSV, with the columns Account, Line Description, Event Name, Requested Amount and Approved Amount. The app ignores every other column."),
       h("div", { class: "row" }, cycle, file, h("button", { class: "act", onclick: () => attempt(async () => {
         if (!/^\d{4}-\d{4}$/.test(cycle.value.trim())) throw new Error("enter the application's year like 2026-2027");
         if (!file.files[0]) throw new Error("choose a CSV file first");
-        const r = await api("/applications/import", { method: "POST", body: { cycle: cycle.value.trim(), csv_text: await file.files[0].text() } });
+        const r = await api("/applications/import", { method: "POST", body: { cycle: cycle.value.trim(), csv_text: await readCsv(file.files[0]) } });
         say(`Imported ${r.added} lines, skipped ${r.duplicates} duplicates` + (r.errors.length ? `, ${r.errors.length} bad rows: ${r.errors.slice(0, 3).join("; ")}` : "."), r.errors.length > 0); }) }, "Import"))) : null);
   if (!d) return top;
   const waiting = ["ready_for_review", "needs_attention", "incomplete"].includes(d.state);
+  const why = h("textarea", { rows: 3, maxlength: 2000 }, d.justification);
   const note = h("input", { placeholder: "Note (optional)", maxlength: 300, "aria-label": "Review note" });
   const review = decision => go(`/drafts/${d.id}/review`, { decision, note: note.value }, decision === "approve" ? "Draft approved. Nothing has been submitted to the funder." : "Draft rejected.");
   return [top, h("div", { class: "card" },
     h("div", { class: "row" }, h("h3", { style: "margin:0" }, `Draft ${d.id}: ${d.cycle} request`), stateTag(d.state), d.practice ? h("span", { class: "tag" }, "practice agents") : null),
     stepsView(d),
-    d.state === "interrupted" ? h("p", {}, "The agents stopped partway. Finished steps are saved; the server log says what went wrong. ",
+    d.state === "interrupted" ? h("p", {}, `The agents stopped partway. ${d.stopped_because} Finished steps are saved and won't be paid for again. `,
       w ? h("button", { class: "act", onclick: () => go(`/drafts/${d.id}/continue`, undefined, null) }, "Continue") : null) : null,
     h("p", {}, h("b", {}, usd(d.total_cents)), d.ceiling_cents != null ? ` of the ${usd(d.ceiling_cents)} this funder allows` : "",
       h("span", { class: "mute" }, ` · ${d.lines.length} lines · agents cost $${d.runs.reduce((a, r) => a + r.cost_usd, 0).toFixed(2)}`)),
-    d.lines.map(lineView),
-    d.dropped.length ? h("details", {}, h("summary", {}, `${d.dropped.length} dropped during revision`), d.dropped.map(x => h("p", {}, `${x.description} (${usd(x.amount_cents)}): ${x.reason_unverified}`))) : null,
+    d.problems.map(p => h("div", { class: "msg" + (p.severity === "error" ? " err" : "") }, p.message)),
+    waiting && w && d.ceiling_cents != null ? h("details", { open: d.problems.some(p => p.severity === "error") && d.total_cents > d.ceiling_cents }, h("summary", {}, d.justification ? "Why the request goes up (saved)" : "Need more than that? Explain why"),
+      h("div", { class: "form" }, field("The funder reviews increases above its limit case by case. This text goes in the download.", why, true)),
+      h("button", { class: "act", onclick: () => change(d, "/justification", "PUT", { text: why.value }, "Saved.") }, "Save")) : null,
+    d.lines.map(l => lineView(d, l)),
+    waiting && w ? (state.edit?.draft === d.id && state.edit.line === null ? formView(d) : h("div", { class: "line" }, h("button", { class: "act", onclick: () => openForm(d, null) }, "Add a line"))) : null,
+    d.dropped.length ? h("details", {}, h("summary", {}, `${d.dropped.length} removed`), d.dropped.map(x => h("p", {}, `${x.description} (${usd(x.amount_cents)}): ` + (x.dropped_by ? `removed by ${x.dropped_by}` : x.reason_unverified)))) : null,
     d.review ? h("p", {}, `${d.review.decision === "approve" ? "Approved" : "Rejected"} by ${d.review.reviewer}` + (d.review.note ? `: ${d.review.note}` : ".")) : null,
-    waiting && w ? [h("p", { class: "mute" }, d.state === "ready_for_review" ? "Every quote is word for word from its source. Check that each one is really about its line, then decide."
-        : "Some checks didn't pass, so this draft can't be approved. Look for the lines marked Check."),
+    waiting && w ? [h("p", { class: "mute" }, d.state === "ready_for_review" ? "Every quote is word for word from its source. Check that each one is really about its line, then decide. After you approve, the draft can't be changed."
+        : "This can't be approved yet. Fix the messages in red, and change or confirm each line marked Needs you. You can still download it."),
       h("div", { class: "row" }, note, d.state === "ready_for_review" ? h("button", { class: "act main", onclick: () => review("approve") }, "Approve") : null,
         h("button", { class: "act", onclick: () => review("reject") }, "Reject"))] : null,
-    d.state === "approved" ? h("button", { class: "act", onclick: () => attempt(async () => {
+    !["working", "interrupted"].includes(d.state) && d.lines.length ? h("button", { class: "act", onclick: () => attempt(async () => {
       const r = await api(`/drafts/${d.id}/export`), a = h("a", { href: URL.createObjectURL(new Blob([r.csv], { type: "text/csv" })), download: r.filename });
       a.click(); URL.revokeObjectURL(a.href); }) }, "Download as CSV") : null)];
 }
@@ -325,15 +484,18 @@ async function eventsView() {
   return h("div", { class: "card" }, h("h3", {}, "Spend per event"),
     names.length ? h("table", {}, h("tr", {}, h("th", {}, "Event"), h("th", { class: "num" }, "Net"), h("th", {}, "Rows")),
       names.map(n => h("tr", {}, h("td", {}, n), h("td", { class: "num" }, usd(ev[n].net_cents)), h("td", { class: "mute" }, "#" + ev[n].txn_ids.join(", #")))))
-      : h("p", { class: "mute" }, "No transactions are tagged with an event yet. Event tagging comes with the agent (milestone 3)."));
+      : h("p", { class: "mute" }, "No transactions are tagged with an event yet."));
 }
 
 async function render() {
   clearTimeout(poll);
   const app = document.getElementById("app");
-  if (!state.token) { app.replaceChildren(loginView()); return; }
+  if (!state.token) {
+    try { state.setup = await (await fetch("/api/setup")).json(); } catch { state.setup = { needed: false, packs: [] }; state.msg = { text: "The app isn't running. Start it again and reload this page.", err: true }; }
+    app.replaceChildren(state.setup.needed ? setupView() : loginView()); return;
+  }
   if (!state.me) { return attempt(load); }
-  const views = { budget: budgetView, txns: txnView, approvals: approvalsView, events: eventsView, drafts: draftsView };
+  const views = { budget: budgetView, txns: txnView, approvals: approvalsView, events: eventsView, drafts: draftsView, club: clubView };
   let body;
   try { body = await views[state.tab](); } catch (e) { body = h("div", { class: "msg err" }, e.message); }
   const sem = h("select", { onchange: e => { state.semester = e.target.value; render(); } },
@@ -343,9 +505,12 @@ async function render() {
     h("header", {}, h("h1", {}, state.me.account_name), sem,
       h("span", { class: "who" }, `${state.me.name} (${state.me.role.replace("_", " ")}${state.me.can_write ? "" : ", read-only"})`),
       h("button", { class: "act", onclick: () => { localStorage.removeItem("token"); state.token = null; state.me = null; render(); } }, "Sign out")),
-    h("main", {}, h("nav", {}, tab("budget", "Budget vs actual"), tab("txns", "Transactions"), tab("drafts", "Funding request"), tab("approvals", "Approvals"), tab("events", "Events")),
-      state.msg ? h("div", { class: "msg" + (state.msg.err ? " err" : "") }, state.msg.text) : null, body));
+    h("main", {}, h("nav", {}, tab("budget", "Budget vs actual"), tab("txns", "Transactions"), tab("drafts", "Funding request"), tab("approvals", "Approvals"), tab("events", "Events"), tab("club", "Club settings")),
+      state.newCode ? codeView() : null,
+      state.msg ? h("div", { class: "msg top" + (state.msg.err ? " err" : ""), role: "status" }, state.msg.text) : null, body));
 }
+// The demo opens with its sign-in code after the #, a part of the address the browser never sends anywhere.
+if (location.hash.startsWith("#code=")) { state.token = location.hash.slice(6); localStorage.setItem("token", state.token); history.replaceState(null, "", "/"); }
 render();
 </script>
 </body>

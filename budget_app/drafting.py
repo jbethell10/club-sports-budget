@@ -9,36 +9,38 @@ last LangGraph checkpoint, so agents that already finished are not run, or paid 
 import json
 import logging
 import os
+import re
 import threading
+from datetime import date
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import clubs, edits
 from .budgeter import create_draft, current_lines, export_application_csv
+from .agent import ToolError
 from .db import connect
 from .graph import Team, build_graph, checkpointer, continue_after_crash, resume, run_draft
 from .ledger import NotFound
-from .policy import Policy, load_policy
+from .guidelines import split
+from .policy import Policy, load_policy_id
 from .research import citations_for
 from .retrieval import build_index, minilm
+from .spend import season_of
 
 log = logging.getLogger(__name__)
 _active: set[tuple[str, int]] = set()          # (database, draft) being worked on by a thread in this process
 _lock = threading.Lock()
 _embedder = None
+_why: dict[tuple[str, int], str] = {}          # why a run stopped, in words for the officer
 
 
 class NotNow(Exception):
     """The request makes sense but not in the draft's current state (HTTP 409)."""
 
 
-def policy() -> Policy:
-    """Which funder's rules a new draft uses. The default is the invented one, which matches the demo data."""
-    return load_policy(os.environ.get("BUDGET_POLICY", "example_funder"))
-
-
 def policy_of(draft_row) -> Policy:
-    """The rules a draft was written under, even if the server's default has changed since."""
-    return load_policy(draft_row["policy_id"].replace("-", "_"))
+    """The rules a draft was written under, even if the club has switched funder since."""
+    return load_policy_id(draft_row["policy_id"])
 
 
 def embedder():
@@ -67,9 +69,12 @@ def _in_background(db_path: str, account_id: int, draft_id: int, make_models: Ca
         conn, saver = connect(db_path), checkpointer(db_path + ".checkpoints")
         try:
             pol, handbook = policy_of(_draft(conn, account_id, draft_id)), os.environ.get("BUDGET_HANDBOOK")
-            index = build_index(conn, account_id, pol, embedder(), Path(handbook) if handbook else None)
+            own = clubs.settings(conn, account_id)
+            document = split(own.guidelines_text, own.guidelines_name, pol.accounts) if own.guidelines_text and own.policy_id == pol.id else None
+            index = build_index(conn, account_id, pol, embedder(), Path(handbook) if handbook else None, document)
             job(build_graph(Team(conn, pol, index, **make_models(), max_usd=cap), saver))
-        except Exception:                       # keep the draft: it can be continued. Details go to the server log, not to the page
+        except Exception as e:                  # keep the draft: it can be continued. Details go to the server log, not to the page
+            _why[db_path, draft_id] = _in_plain_words(e)
             log.exception("draft %s stopped", draft_id)
             conn.rollback()
             _mark_cut_off(conn, account_id, draft_id)
@@ -78,6 +83,20 @@ def _in_background(db_path: str, account_id: int, draft_id: int, make_models: Ca
             conn.close()
             saver.conn.close()
     threading.Thread(target=work, name=f"draft-{draft_id}", daemon=True).start()
+
+
+def _in_plain_words(e: Exception) -> str:
+    """The usual reasons a paid run stops. The raw error stays in the log, because it can hold request details."""
+    kind, text = type(e).__name__, str(e).lower()
+    if "credit balance" in text:
+        return "Your Anthropic account is out of credit. Add some at console.anthropic.com, then continue."
+    if kind in ("AuthenticationError", "PermissionDeniedError"):
+        return "Anthropic didn't accept the API key. Fix it in the .env file and restart the app, then continue."
+    if kind == "RateLimitError":
+        return "Anthropic is limiting how fast this key can be used. Wait a minute, then continue."
+    if "Connection" in kind or "Timeout" in kind or "Connect" in kind:
+        return "The connection dropped. Check your internet, then continue."
+    return "Something unexpected went wrong. The window the app runs in has the details."
 
 
 def _mark_cut_off(conn, account_id: int, draft_id: int) -> None:
@@ -101,16 +120,23 @@ def next_cycle(cycle: str) -> str:
     return f"{a + 1}-{b + 1}"
 
 
-def start_draft(conn, db_path: str, account_id: int, make_models: Callable[[], dict], cap: float) -> int:
+def cycle_for(conn, account_id: int) -> str:
+    """The year a new request is for: the one after the last application, or after the current academic year."""
     past = last_cycle(conn, account_id)
-    if not past:
-        raise NotNow("import a past application first: the agents work from what the funder decided last time")
-    cycle = next_cycle(past[0])
+    return next_cycle(past[0] if past else season_of(date.today()))
+
+
+def start_draft(conn, db_path: str, account_id: int, make_models: Callable[[], dict], cap: float, prior_award_cents: Optional[int] = None) -> int:
+    """`prior_award_cents` is only for a club that knows last year's award but has no line-by-line application to import."""
+    past = last_cycle(conn, account_id)
+    if not past and not conn.execute("SELECT 1 FROM transactions WHERE account_id=? AND amount_cents<0 LIMIT 1", (account_id,)).fetchone():
+        raise NotNow("import a past application or this year's spending first: the agents only ask for what your records support")
+    cycle, award = cycle_for(conn, account_id), past[1] if past else prior_award_cents
     with _lock:                                 # two quick clicks must not start (and pay for) two runs
         busy = [d for d in conn.execute("SELECT id FROM budget_drafts WHERE account_id=?", (account_id,)) if (db_path, d["id"]) in _active]
         if busy:
             raise NotNow(f"draft {busy[0]['id']} is still being written")
-        draft = create_draft(conn, account_id, cycle, policy(), past[1])
+        draft = create_draft(conn, account_id, cycle, clubs.policy_for(conn, account_id), award)
         _active.add((db_path, draft))
     _in_background(db_path, account_id, draft, make_models, cap, lambda g: run_draft(g, account_id, draft))
     return draft
@@ -139,6 +165,18 @@ def review_draft(conn, db_path: str, account_id: int, draft_id: int, decision: s
         raise NotNow(str(e))
     finally:
         saver.conn.close()
+
+
+def edit_draft(conn, db_path: str, account_id: int, draft_id: int, change: Callable, *args) -> None:
+    """Run one of the functions in edits.py. The lock keeps two people's changes from being checked against the same total."""
+    row = _draft(conn, account_id, draft_id)
+    with _lock:
+        if (db_path, draft_id) in _active:
+            raise NotNow(f"draft {draft_id} is still being written")
+        try:
+            change(conn, account_id, draft_id, policy_of(row), *args)
+        except ToolError as e:
+            raise NotNow(re.sub(r"\[\w+\] ", "", str(e)))         # rule ids are for the agents
 
 
 def export_csv(conn, account_id: int, draft_id: int) -> str:
@@ -183,20 +221,28 @@ def _draft_view(conn, active: set, db_path: str, account_id: int, draft_id: int)
     pol = policy_of(d)
     practice = {m.name for m in practice_models().values()}
     cites = {c["line_id"]: c for c in citations_for(conn, draft_id)}
+    who = {r["line_id"]: r for r in conn.execute("SELECT e.* FROM line_edits e JOIN draft_lines l ON l.id=e.line_id WHERE l.draft_id=?", (draft_id,))}
+    vouched, open_lines = edits.confirmed(conn, draft_id), edits.unsettled(conn, draft_id, pol)
     lines = []
     for r in current_lines(conn, draft_id):
         notes = [{"author": n["author"], "kind": n["kind"], "severity": n["severity"], "rule": n["rule_id"], "verified": bool(n["verified"]),
                   "text": n["text"], "data": json.loads(n["data_json"])}
-                 for n in conn.execute("SELECT * FROM line_notes WHERE line_id=? ORDER BY id", (r["id"],))]
+                 for n in conn.execute("SELECT * FROM line_notes WHERE line_id=? ORDER BY id", (r["id"],)) if n["rule_id"] not in edits.LIVE_FINDINGS]
         lines.append({"id": r["id"], "account": r["account_code"], "account_name": pol.accounts.get(r["account_code"], ""),
                       "description": r["description"], "event": r["event"], "amount_cents": r["amount_cents"], "reason_unverified": r["rationale"],
-                      "citations": cites[r["id"]]["citations"], "no_rule_found": cites[r["id"]]["no_rule_found"], "notes": notes})
-    dropped = [{"description": r["description"], "amount_cents": r["amount_cents"], "reason_unverified": r["rationale"]} for r in conn.execute(
+                      "citations": cites[r["id"]]["citations"], "no_rule_found": cites[r["id"]]["no_rule_found"], "notes": notes,
+                      "basis": json.loads(r["basis_json"]) if r["basis_json"] else None, "open_to_all": None if r["open_to_all"] is None else bool(r["open_to_all"]),
+                      "edited_by": who[r["id"]]["person"] if r["id"] in who else None, "confirmed_by": vouched.get(r["id"]),
+                      "needs_confirmation": r["id"] in open_lines or (d["status"] == "incomplete" and r["id"] not in vouched)})
+    dropped = [{"description": r["description"], "amount_cents": r["amount_cents"], "reason_unverified": r["rationale"],
+                "dropped_by": who[r["id"]]["person"] if r["id"] in who else None} for r in conn.execute(
         "SELECT * FROM draft_lines WHERE draft_id=? AND status='dropped' ORDER BY id", (draft_id,))]
     runs = [{"id": r["id"], "agent": r["label"].split(":")[0], "model": r["model"], "status": r["status"], "turns": r["turns"], "cost_usd": r["cost_usd"]}
             for r in conn.execute("SELECT * FROM agent_runs WHERE account_id=? AND label LIKE ? ORDER BY id", (account_id, f"%:draft{draft_id}"))]
     review = conn.execute("SELECT decision, reviewer, note, created_at FROM draft_reviews WHERE draft_id=?", (draft_id,)).fetchone()
-    return {"id": d["id"], "cycle": d["cycle"], "funder": pol.name, "state": _state(active, db_path, d), "ceiling_cents": d["ceiling_cents"],
+    return {"id": d["id"], "cycle": d["cycle"], "funder": pol.name, "state": _state(active, db_path, d), "stopped_because": _why.get((db_path, draft_id), "The app was closed while the agents were working."), "ceiling_cents": d["ceiling_cents"], "justification": d["justification"],
+            "accounts": pol.accounts, "units": sorted({r.unit for r in pol.rules if r.unit}),
+            "problems": [f.model_dump(include={"severity", "message", "source"}) for f in edits.whole_check(conn, draft_id, pol).findings if f.line_index is None],
             "total_cents": sum(x["amount_cents"] for x in lines), "lines": lines, "dropped": dropped, "runs": runs,
             "practice": bool(runs) and all(r["model"] in practice for r in runs),
             "review": dict(review) if review else None}

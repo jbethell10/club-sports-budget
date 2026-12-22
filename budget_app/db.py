@@ -19,6 +19,15 @@ CREATE TABLE IF NOT EXISTS users (
     token_hash TEXT NOT NULL UNIQUE
 );
 
+-- Which funder's rules a club uses, and the funder's own document if someone uploaded it (kept here, never in the repo).
+CREATE TABLE IF NOT EXISTS club_settings (
+    account_id      INTEGER PRIMARY KEY REFERENCES accounts(id),
+    policy_id       TEXT NOT NULL,
+    guidelines_name TEXT NOT NULL DEFAULT '',
+    guidelines_text TEXT NOT NULL DEFAULT '',
+    updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS categories (
     id         INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES accounts(id),
@@ -226,6 +235,19 @@ CREATE TABLE IF NOT EXISTS rule_citations (
     run_id     INTEGER REFERENCES agent_runs(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (line_id, chunk_id)
+);
+-- A person looked at a line whose rule the agents could not find, and takes responsibility for it.
+CREATE TABLE IF NOT EXISTS line_confirmations (
+    line_id    INTEGER PRIMARY KEY REFERENCES draft_lines(id),
+    person     TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- Lines a person changed, added or dropped, as opposed to an agent. Lines without a row here are the agents' work.
+CREATE TABLE IF NOT EXISTS line_edits (
+    line_id    INTEGER PRIMARY KEY REFERENCES draft_lines(id),
+    person     TEXT NOT NULL,
+    action     TEXT NOT NULL CHECK (action IN ('added', 'changed', 'dropped')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 -- The human decision on a finished draft. Approving marks it approved; nothing is submitted or paid.
 CREATE TABLE IF NOT EXISTS draft_reviews (

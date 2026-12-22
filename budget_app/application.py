@@ -17,7 +17,7 @@ from .policy import account_code
 
 ALIASES = {
     "account": ["account", "account code"],
-    "description": ["line description", "description"],
+    "description": ["line description", "line description (240 characters max)", "description"],
     "event": ["event name", "event"],
     "requested": ["requested amount", "requested", "amount"],
     "recommended": ["recommended amount", "recommended"],
@@ -44,9 +44,11 @@ def _cents(raw: str) -> Optional[int]:
 
 
 def import_application_csv(conn, account_id: int, cycle: str, text: str) -> AppImport:
-    rows = list(csv.reader(io.StringIO(text)))
+    rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
     if not rows:
         raise ValueError("empty file")
+    first = next((i for i, r in enumerate(rows[:40]) if {h.strip().lower() for h in r} & set(ALIASES["account"])), 0)
+    rows = rows[first:]                              # applications often have a title or answers above the table
     header = [h.strip().lower() for h in rows[0]]
     col = {}
     for key, names in ALIASES.items():
@@ -61,8 +63,8 @@ def import_application_csv(conn, account_id: int, cycle: str, text: str) -> AppI
     def get(r, k):
         return r[col[k]].strip() if k in col and col[k] < len(r) else ""
 
-    for n, r in enumerate(rows[1:], start=2):
-        if not any(c.strip() for c in r):
+    for n, r in enumerate(rows[1:], start=first + 2):
+        if not any(c.strip() for c in r) or get(r, "account").lower().startswith("total"):
             continue
         try:
             req = _cents(get(r, "requested"))

@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from . import queue
 from .ledger import CURRENT_LABELS, NotFound
+from .privacy import Masker
 
 PROMPT_VERSION = "v1"
 
@@ -114,15 +115,16 @@ class Toolbox:
 
     # -- reads ---------------------------------------------------------------------------
     def _rows(self, where: str, args: list, limit: int) -> list[dict]:
-        q = (f"SELECT t.id, t.posted_on, t.amount_cents, t.description, t.counterparty, c.name AS category "
+        q = (f"SELECT t.id, t.posted_on, t.amount_cents, t.description, t.counterparty, t.source, c.name AS category "
              f"FROM transactions t LEFT JOIN ({CURRENT_LABELS}) cl ON cl.txn_id=t.id "
              f"LEFT JOIN categories c ON c.id=cl.category_id WHERE t.account_id=? AND ({where}) "
              f"ORDER BY t.posted_on DESC, t.id LIMIT ?")
-        return [dict(r) for r in self.conn.execute(q, [self.account_id, *args, limit])]
+        mask = Masker(self.conn, self.account_id)
+        return [mask.row(r) for r in self.conn.execute(q, [self.account_id, *args, limit])]
 
     def search_ledger(self, a: SearchIn) -> dict:
         like = f"%{a.query.lower()}%"
-        return {"results": self._rows("lower(t.description) LIKE ? OR lower(t.counterparty) LIKE ?",
+        return {"results": self._rows("lower(t.description) LIKE ? OR (t.source<>'venmo' AND lower(t.counterparty) LIKE ?)",
                                       [like, like], a.limit)}
 
     def find_similar(self, a: SimilarIn) -> dict:
@@ -329,11 +331,12 @@ def run_agent(conn, account_id: int, model: Model, batch_size: int = 10, max_tur
     run_id = conn.execute("INSERT INTO agent_runs (account_id, model, label) VALUES (?,?,?)",
                           (account_id, model.name, label)).lastrowid
     conn.commit()
-    q = (f"SELECT t.id, t.posted_on, t.amount_cents, t.description, t.counterparty FROM transactions t "
+    q = (f"SELECT t.id, t.posted_on, t.amount_cents, t.description, t.counterparty, t.source FROM transactions t "
          f"LEFT JOIN ({CURRENT_LABELS}) cl ON cl.txn_id=t.id WHERE t.account_id=? AND cl.txn_id IS NULL "
          f"AND NOT EXISTS (SELECT 1 FROM proposals p WHERE p.txn_id=t.id AND p.kind='categorize' AND p.status='pending') "
          f"ORDER BY t.posted_on, t.id")
-    todo = [dict(r) for r in conn.execute(q, (account_id,))]
+    mask = Masker(conn, account_id)
+    todo = [mask.row(r) for r in conn.execute(q, (account_id,))]
     if only_ids is not None:
         todo = [t for t in todo if t["id"] in set(only_ids)]
     spent, turns, errors, seq, status = 0.0, 0, 0, 0, "done"

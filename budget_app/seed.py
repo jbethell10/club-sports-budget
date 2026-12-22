@@ -11,13 +11,13 @@ EVENTS = ["Fall Tournament", "Spring Tournament", "Season Opener"]
 SAMPLE_DIR = Path(__file__).resolve().parent.parent / "sample_data"
 
 
-def create_club(conn, name: str) -> int:
+def create_club(conn, name: str, events: list[str] = EVENTS) -> int:
     account_id = create_account(conn, name)
     for c in INCOME:
         add_category(conn, account_id, c, "income")
     for c in EXPENSE:
         add_category(conn, account_id, c, "expense")
-    for e in EVENTS:
+    for e in events:
         add_event(conn, account_id, e)
     return account_id
 

@@ -191,10 +191,12 @@ class RuleIndex:
         return [self.chunks[i] for i in fuse(*rankings)[:k]]
 
 
-def build_index(conn, club_id: int, policy: Policy, embed: Optional[Embedder] = None, handbook: Optional[Path] = None) -> RuleIndex:
-    """Everything one club may search. A handbook is optional: without one, the policy pack's rules are the corpus."""
+def build_index(conn, club_id: int, policy: Policy, embed: Optional[Embedder] = None, handbook: Optional[Path] = None,
+                document: Optional[list[Chunk]] = None) -> RuleIndex:
+    """Everything one club may search. A handbook is optional: without one, the policy pack's rules are the corpus.
+    `document` is the club's own uploaded copy of the guidelines, already split (guidelines.py); it replaces the pack's handbook."""
     path = handbook or HANDBOOK_DIR / f"{policy.id.replace('-', '_')}.md"
     if handbook and not path.exists():
         raise FileNotFoundError(path)
-    prose = parse_handbook(path.read_text(), policy.name) if path.exists() else []
+    prose = document if document else parse_handbook(path.read_text(), policy.name) if path.exists() else []
     return RuleIndex(rule_chunks(policy) + prose + past_chunks(conn, club_id), embed or minilm())

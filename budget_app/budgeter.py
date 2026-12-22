@@ -27,9 +27,10 @@ from pydantic import BaseModel, Field, ValidationError
 from .agent import Model, SearchIn, ToolError, Toolbox, cost_usd, tool_loop
 from .application import decision_history
 from .ledger import CURRENT_LABELS, NotFound
-from .policy import Basis, BudgetLine, Policy, account_code, check_budget, check_line
+from .spend import spend_by_season
+from .policy import Basis, BudgetLine, Policy, account_code, ceiling_for, check_budget, check_line, usd
 
-PROMPT_VERSION = "b4"   # b4: no invented facts in descriptions; revision also after unverified objections. b3: precedent_unfunded must be the closest match (found on real data). b2: b2: tool schemas state the length limits (after run 2 showed 3 avoidable tool errors)
+PROMPT_VERSION = "b6"   # b6: spending per year and funder account; no past application is possible. b5: use the rule's own basis unit. b4: no invented facts in descriptions; revision also after unverified objections. b3: precedent_unfunded must be the closest match (found on real data). b2: b2: tool schemas state the length limits (after run 2 showed 3 avoidable tool errors)
 MAX_LINES = 60
 
 # ---- prompts ---------------------------------------------------------------------------------------
@@ -41,12 +42,14 @@ organization actually spent. You never change records; you only add lines to a d
 How to work:
 1. Read first: grant_history, spending_summary, policy_rules for the accounts you plan to use.
 2. Add one line per request with propose_line: account code, a description of at most 240 characters, an event
-   name, the amount in cents, and for anything priced per unit a basis (units x unit price in cents).
+   name, the amount in cents, and for anything priced per unit a basis (units x unit price in cents). When policy_rules
+   gives a basis_unit for this kind of cost, use exactly that word as the basis unit so code can check the cap.
 3. Cite evidence on every line: ledger transaction ids and/or past application line ids. Only a genuinely new
    line may cite nothing, and then it must set is_new=true and say why.
 4. Ask only for predictable expenses. The funder cut some past lines to zero; do not resubmit a cut line unless
    something changed, and say what changed.
-5. Stay under the ceiling. The tool tells you the headroom. Prefer lines the funder paid for before.
+5. Stay under the ceiling. The tool tells you the headroom. Prefer lines the funder paid for before. If there is no past
+   application, build the request from the latest full year of spending, and leave out anything the funder's rules exclude.
 6. Code checks every line against the funder's published rules and rejects lines that break them. Read the error
    and fix the line. Never state a dollar figure from memory; cite ids.
 7. A line's description is text the officer may submit. Do not state facts about the organization that your evidence does
@@ -83,7 +86,8 @@ _BASIS = {"type": "object", "properties": {"unit": {"type": "string"}, "units": 
                                            "unit_cents": {"type": "integer"}}, "required": ["unit", "units", "unit_cents"]}
 ALL_TOOLS = {t["name"]: t for t in [
     _tool("grant_history", "Past application lines with what was requested and approved (cents), plus per-account totals.", {}, []),
-    _tool("spending_summary", "Actual ledger totals by category, with example transaction ids you can cite.", {}, []),
+    _tool("spending_summary", "Actual ledger totals by category over every year on record, with example transaction ids you can cite, and what was "
+          "spent in each academic year. Base next year's amounts on one year, not on the total.", {}, []),
     _tool("search_ledger", "Search ledger transactions by words in description or counterparty.",
           {"query": {"type": "string", "minLength": 2, "maxLength": 100}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, ["query"]),
     _tool("policy_rules", "The funder's rules for one account code.", {"account": {"type": "string"}}, ["account"]),
@@ -234,7 +238,8 @@ class BudgetToolbox:
              f"LEFT JOIN categories c ON c.id=cl.category_id WHERE t.account_id=? GROUP BY 1 ORDER BY total_cents")
         return {"categories": [{"category": r["category"], "total_cents": r["total_cents"], "transactions": r["n"],
                                 "example_txn_ids": [int(i) for i in r["ids"].split(",")[:5]]}
-                               for r in self.conn.execute(q, (self.account_id,))]}
+                               for r in self.conn.execute(q, (self.account_id,))],
+                "spent_cents_by_academic_year_and_account": spend_by_season(self.conn, self.account_id)}
 
     def search_ledger(self, a: SearchIn) -> dict:
         return self.reader.search_ledger(a)
@@ -243,7 +248,8 @@ class BudgetToolbox:
         code = account_code(a.account)
         if code not in self.policy.accounts:
             raise ToolError(f"unknown account {code}; valid: {sorted(self.policy.accounts)}")
-        rules = [{"id": r.id, "severity": r.severity, "message": r.message, "source": r.source}
+        rules = [{"id": r.id, "severity": r.severity, "message": r.message, "source": r.source,
+                  **({"basis_unit": r.unit, "max_cents_per_unit": r.max_cents} if r.type == "unit_cap" else {})}
                  for r in self.policy.rules if "*" in r.accounts or code in r.accounts]
         g = self.policy.grant
         return {"account": code, "name": self.policy.accounts[code], "rules": rules,
@@ -309,7 +315,7 @@ class BudgetToolbox:
             raise ToolError("; ".join(f"[{f.rule_id}] {f.message}" for f in errors))
         total = self._total(excluding=replaces) + line.amount_cents
         if self.ceiling is not None and total > self.ceiling:
-            raise ToolError(f"would exceed the ceiling: total would be {total} cents, ceiling {self.ceiling}, "
+            raise ToolError(f"would exceed the ceiling: total would be {total} cents ({usd(total)}), ceiling {self.ceiling} ({usd(self.ceiling)}), "
                             f"headroom {self.ceiling - self._total(excluding=replaces)} cents")
         dup = [r for r in current_lines(self.conn, self.draft_id) if r["id"] != replaces and r["account_code"] == line.account
                and r["description"] == line.description and r["event"] == line.event]
@@ -475,7 +481,7 @@ class BuildResult(BaseModel):
 
 def create_draft(conn, account_id: int, cycle: str, policy: Policy, prior_award_cents: Optional[int],
                  justification: str = "") -> int:
-    ceiling = None if prior_award_cents is None else prior_award_cents * (100 + policy.grant.max_yoy_increase_pct) // 100
+    ceiling = ceiling_for(policy, prior_award_cents)
     cur = conn.execute("INSERT INTO budget_drafts (account_id, cycle, policy_id, prior_award_cents, ceiling_cents, justification) "
                        "VALUES (?,?,?,?,?,?)", (account_id, cycle, policy.id, prior_award_cents, ceiling, justification[:500]))
     conn.commit()
@@ -486,7 +492,7 @@ def _context(phase: str, conn, draft_id: int, policy: Policy, extra: dict) -> st
     d = conn.execute("SELECT * FROM budget_drafts WHERE id=?", (draft_id,)).fetchone()
     return json.dumps({"phase": phase, "cycle": d["cycle"], "funder": policy.name, "accounts": policy.accounts,
                        "prior_award_cents": d["prior_award_cents"], "ceiling_cents": d["ceiling_cents"],
-                       "min_request_cents": policy.grant.min_request_cents, **extra})
+                       "min_request_cents": policy.grant.min_request_cents, "max_request_cents": policy.grant.max_request_cents, **extra})
 
 
 def _run(conn, account_id, draft_id, policy, model: Model, role: str, system: str, first: str, spent: float,
@@ -564,7 +570,8 @@ def _finish(conn, account_id, draft_id, policy, spent, statuses) -> BuildResult:
 
 def export_application_csv(conn, account_id: int, draft_id: int, policy: Policy) -> str:
     """The lines in the funder's application template order: Account, Line Description, Event Name, Amount."""
-    if not conn.execute("SELECT 1 FROM budget_drafts WHERE id=? AND account_id=?", (draft_id, account_id)).fetchone():
+    d = conn.execute("SELECT justification FROM budget_drafts WHERE id=? AND account_id=?", (draft_id, account_id)).fetchone()
+    if not d:
         raise NotFound(f"draft {draft_id}")
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -575,4 +582,7 @@ def export_application_csv(conn, account_id: int, draft_id: int, policy: Policy)
                     r["event"], f"{r['amount_cents'] / 100:.2f}"])
         total += r["amount_cents"]
     w.writerow(["TOTAL", "", "", f"{total / 100:.2f}"])
+    if d["justification"].strip():
+        w.writerow([])
+        w.writerow(["Reason for the increase", d["justification"]])
     return buf.getvalue()

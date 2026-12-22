@@ -5,26 +5,32 @@ Rules enforced here:
 - Another account's ids give 404, not 403.
 - Only president / financial_officer may change money data; every change records who did it.
 """
+import base64
+import binascii
+import json
 import os
 from datetime import date
 from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
-
-import json
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import agent as agent_mod
-from . import drafting, ledger, queue, summary
+from . import clubs, drafting, edits, guidelines, ledger, queue, summary
 from .application import import_application_csv
-from .auth import User, user_for_token
+from .auth import User, create_user, user_for_token
 from .db import connect
-from .importer import ImportResult, import_csv
+from .importer import Columns, ImportResult, import_csv, inspect
 from .ledger import NewTransaction, NotFound
+from .policy import available_packs
+from .spend import label_by_keywords
 
 app = FastAPI(title="Club Sports Budget")
+# This app runs on an officer's own computer. Refusing other host names stops a web page elsewhere from reaching it through the browser.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 WEB = Path(__file__).resolve().parent / "web"
 
 
@@ -57,8 +63,112 @@ def writer(user: User = Depends(current_user)) -> User:
 
 @app.exception_handler(NotFound)
 def not_found(_, exc: NotFound):
-    from fastapi.responses import JSONResponse
     return JSONResponse({"detail": f"{exc} not found"}, status_code=404)
+
+
+# ---- setting up a club ---------------------------------------------------------------------
+
+ROLES = "^(president|financial_officer|advisor|member)$"
+
+
+def pack_info(p) -> dict:
+    return {**p.model_dump(include={"id", "name", "note", "verified", "guidelines_url"}), "rules": len(p.rules)}
+
+
+class SetupBody(BaseModel):
+    club: str = Field(min_length=2, max_length=100, pattern=r"\S")
+    person: str = Field(min_length=2, max_length=80, pattern=r"\S")
+    role: str = Field(pattern="^(president|financial_officer)$")
+    policy_id: str
+
+
+@app.get("/api/setup")
+def setup_state(conn=Depends(get_conn)):
+    """The only page data served without signing in: whether this copy is new, and which funders it knows."""
+    return {"needed": clubs.needs_setup(conn), "packs": [pack_info(p) for p in available_packs()]}
+
+
+@app.post("/api/setup", status_code=201)
+def setup(body: SetupBody, conn=Depends(get_conn)):
+    try:
+        return {"code": clubs.first_setup(conn, body.club, body.person, body.role, body.policy_id)}
+    except clubs.SetupClosed as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.get("/api/club")
+def club(user: User = Depends(current_user), conn=Depends(get_conn)):
+    s = clubs.settings(conn, user.account_id)
+    return {"funder": pack_info(clubs.policy_for(conn, user.account_id)), "packs": [pack_info(p) for p in available_packs()],
+            "guidelines": {"name": s.guidelines_name, "words": len(s.guidelines_text.split())} if s.guidelines_text else None,
+            "people": clubs.people(conn, user.account_id)}
+
+
+class FunderBody(BaseModel):
+    policy_id: str
+
+
+@app.put("/api/club/funder")
+def put_funder(body: FunderBody, user: User = Depends(writer), conn=Depends(get_conn)):
+    try:
+        clubs.save_policy(conn, user.account_id, body.policy_id)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"ok": True}
+
+
+class FileBody(BaseModel):
+    filename: str = Field(min_length=1, max_length=200)
+    data_base64: str = Field(max_length=21_000_000)
+
+
+@app.post("/api/club/guidelines")
+def upload_guidelines(body: FileBody, user: User = Depends(writer), conn=Depends(get_conn)):
+    try:
+        text = guidelines.extract_text(body.filename, base64.b64decode(body.data_base64, validate=True))
+    except binascii.Error:
+        raise HTTPException(422, "the file didn't arrive whole; try again")
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    clubs.save_guidelines(conn, user.account_id, body.filename, text)
+    return {"words": len(text.split())}
+
+
+@app.post("/api/club/guidelines/download")
+def download_guidelines(user: User = Depends(writer), conn=Depends(get_conn)):
+    try:
+        name, text = guidelines.download(clubs.policy_for(conn, user.account_id))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    clubs.save_guidelines(conn, user.account_id, name, text)
+    return {"words": len(text.split())}
+
+
+@app.delete("/api/club/guidelines")
+def remove_guidelines(user: User = Depends(writer), conn=Depends(get_conn)):
+    clubs.save_guidelines(conn, user.account_id, "", "")
+    return {"ok": True}
+
+
+class PersonBody(BaseModel):
+    name: str = Field(min_length=2, max_length=80, pattern=r"\S")
+    role: str = Field(pattern=ROLES)
+
+
+@app.post("/api/club/people", status_code=201)
+def add_person(body: PersonBody, user: User = Depends(writer), conn=Depends(get_conn)):
+    return {"code": create_user(conn, user.account_id, body.name.strip(), body.role)}
+
+
+@app.delete("/api/club/people/{user_id}")
+def remove_person(user_id: int, user: User = Depends(writer), conn=Depends(get_conn)):
+    try:
+        clubs.remove_person(conn, user.account_id, user_id, user.id)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return {"ok": True}
 
 
 # ---- read ----------------------------------------------------------------------------------
@@ -77,7 +187,7 @@ def meta(user: User = Depends(current_user), conn=Depends(get_conn)):
                           (user.account_id,)).fetchall()
     dates = conn.execute("SELECT posted_on FROM transactions WHERE account_id=?",
                          (user.account_id,)).fetchall()
-    semesters = sorted({ledger.semester_of(date.fromisoformat(r["posted_on"])) for r in dates})
+    semesters = sorted({ledger.semester_of(date.fromisoformat(r["posted_on"])) for r in dates} | {ledger.semester_of(date.today())})
     return {"categories": [dict(c) for c in cats], "events": [e["name"] for e in events],
             "semesters": semesters}
 
@@ -155,13 +265,29 @@ def put_budget(body: BudgetBody, user: User = Depends(writer), conn=Depends(get_
 
 class ImportBody(BaseModel):
     format: str
-    csv_text: str = Field(max_length=1_000_000)
+    csv_text: str = Field(max_length=5_000_000)
+    columns: Optional[Columns] = None        # only for format "custom"
+
+
+class InspectBody(BaseModel):
+    csv_text: str = Field(max_length=5_000_000)
+
+
+@app.post("/api/import/inspect")
+def inspect_file(body: InspectBody, user: User = Depends(writer)):
+    try:
+        return inspect(body.csv_text)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
 
 
 @app.post("/api/import", response_model=ImportResult)
 def import_endpoint(body: ImportBody, user: User = Depends(writer), conn=Depends(get_conn)):
     try:
-        return import_csv(conn, user.account_id, body.csv_text, body.format)
+        result = import_csv(conn, user.account_id, body.csv_text, body.format, body.columns)
+        # A first pass at sorting, by obvious words only. Whatever it can't place stays uncategorized for a person.
+        result.labeled = sum(label_by_keywords(conn, user.account_id, unmatched=None).values())
+        return result
     except ValueError as e:
         raise HTTPException(422, str(e))
 
@@ -229,7 +355,8 @@ def spend_cap(conn, user: User, env: str, default: str) -> float:
 # ---- funding request drafts (the agent team) --------------------------------------------------
 
 def team_mode() -> dict:
-    """Live models only when the server says so; otherwise the free scripted stand-ins, clearly labelled on the page."""
+    """Live models only when the server says so; otherwise the free scripted stand-ins, clearly labelled on the page.
+    The stand-ins are for the demo club: a real club without a key gets told to add one (see `ready`)."""
     if os.environ.get("AGENT_ENABLED") == "1":
         name = os.environ.get("AGENT_MODEL", "claude-opus-5-5")
         return {"live": True, "model": name, "make": lambda: drafting.live_models(name)}
@@ -238,22 +365,36 @@ def team_mode() -> dict:
 
 @app.exception_handler(drafting.NotNow)
 def not_now(_, exc: drafting.NotNow):
-    from fastapi.responses import JSONResponse
     return JSONResponse({"detail": str(exc)}, status_code=409)
 
 
 @app.get("/api/drafts")
 def drafts(user: User = Depends(current_user), conn=Depends(get_conn), mode=Depends(team_mode)):
-    past = drafting.last_cycle(conn, user.account_id)
-    return {"live": mode["live"], "model": mode["model"], "funder": drafting.policy().name,
+    past, pack = drafting.last_cycle(conn, user.account_id), clubs.policy_for(conn, user.account_id)
+    spending = conn.execute("SELECT COUNT(*) FROM transactions WHERE account_id=? AND amount_cents<0", (user.account_id,)).fetchone()[0]
+    return {"live": mode["live"], "model": mode["model"], "funder": pack.name, "needs_key": not mode["live"] and not pack.demo_only,
+            "cap_usd": float(os.environ.get("TEAM_RUN_CAP_USD", "2")), "cycle": drafting.cycle_for(conn, user.account_id), "spending_rows": spending,
+            "guidelines": clubs.settings(conn, user.account_id).guidelines_name,
             "last_application": {"cycle": past[0], "award_cents": past[1]} if past else None,
             "drafts": drafting.list_drafts(conn, db_path(), user.account_id)}
 
 
+class NewDraftBody(BaseModel):
+    prior_award_cents: Optional[int] = Field(default=None, gt=0, le=1_000_000_000)
+
+
+def check_ready(conn, user: User, mode: dict) -> None:
+    """Scripted stand-ins must never write a real club's request."""
+    if not mode["live"] and not clubs.policy_for(conn, user.account_id).demo_only:
+        raise HTTPException(409, "add your Anthropic API key first: stop the app, start it again and paste the key when it asks")
+
+
 @app.post("/api/drafts", status_code=202)
-def new_draft(user: User = Depends(writer), conn=Depends(get_conn), mode=Depends(team_mode)):
+def new_draft(body: Optional[NewDraftBody] = None, user: User = Depends(writer), conn=Depends(get_conn), mode=Depends(team_mode)):
+    check_ready(conn, user, mode)
     cap = spend_cap(conn, user, "TEAM_RUN_CAP_USD", "2") if mode["live"] else 1.0
-    return {"id": drafting.start_draft(conn, db_path(), user.account_id, mode["make"], cap)}
+    return {"id": drafting.start_draft(conn, db_path(), user.account_id, mode["make"], cap,
+                                       body.prior_award_cents if body else None)}
 
 
 @app.get("/api/drafts/{draft_id}")
@@ -263,6 +404,7 @@ def one_draft(draft_id: int, user: User = Depends(current_user), conn=Depends(ge
 
 @app.post("/api/drafts/{draft_id}/continue", status_code=202)
 def continue_draft(draft_id: int, user: User = Depends(writer), conn=Depends(get_conn), mode=Depends(team_mode)):
+    check_ready(conn, user, mode)
     cap = spend_cap(conn, user, "TEAM_RUN_CAP_USD", "2") if mode["live"] else 1.0
     drafting.continue_draft(conn, db_path(), user.account_id, draft_id, mode["make"], cap)
     return {"ok": True}
@@ -278,6 +420,42 @@ def review_draft(draft_id: int, body: DecisionBody, user: User = Depends(writer)
 @app.get("/api/drafts/{draft_id}/export")
 def export_draft(draft_id: int, user: User = Depends(current_user), conn=Depends(get_conn)):
     return {"filename": f"funding-request-draft-{draft_id}.csv", "csv": drafting.export_csv(conn, user.account_id, draft_id)}
+
+
+# A person's own changes. Each answers with the whole draft, because one change can alter the totals and the status.
+
+def _edited(conn, user: User, draft_id: int, change, *args) -> dict:
+    drafting.edit_draft(conn, db_path(), user.account_id, draft_id, change, *args)
+    return drafting.draft_view(conn, db_path(), user.account_id, draft_id)
+
+
+@app.post("/api/drafts/{draft_id}/lines")
+def add_line(draft_id: int, body: edits.LineIn, user: User = Depends(writer), conn=Depends(get_conn)):
+    return _edited(conn, user, draft_id, edits.add_line, body, user.name)
+
+
+@app.put("/api/drafts/{draft_id}/lines/{line_id}")
+def change_line(draft_id: int, line_id: int, body: edits.LineIn, user: User = Depends(writer), conn=Depends(get_conn)):
+    return _edited(conn, user, draft_id, edits.change_line, line_id, body, user.name)
+
+
+@app.delete("/api/drafts/{draft_id}/lines/{line_id}")
+def drop_line(draft_id: int, line_id: int, user: User = Depends(writer), conn=Depends(get_conn)):
+    return _edited(conn, user, draft_id, edits.drop_line, line_id, user.name)
+
+
+@app.post("/api/drafts/{draft_id}/lines/{line_id}/confirm")
+def confirm_line(draft_id: int, line_id: int, user: User = Depends(writer), conn=Depends(get_conn)):
+    return _edited(conn, user, draft_id, edits.confirm_line, line_id, user.name)
+
+
+class JustificationBody(BaseModel):
+    text: str = Field(max_length=2000)
+
+
+@app.put("/api/drafts/{draft_id}/justification")
+def justify(draft_id: int, body: JustificationBody, user: User = Depends(writer), conn=Depends(get_conn)):
+    return _edited(conn, user, draft_id, edits.set_justification, body.text)
 
 
 class ApplicationBody(BaseModel):
