@@ -145,7 +145,9 @@ if __name__ == "__main__":
                   f"eff {r['efficiency']:.2f}  vs-base {r['funded_vs_baseline']:.2f}  obj-prec {r['objection_precision']}  "
                   f"errors {r['rule_errors']}  {'PASS' if r['pass'] else 'fail'}  {label}")
     else:
-        if a.model != "scripted" and not a.confirm_spend:
+        if a.model == "scripted":      # this used to fall through to a paid run with no confirmation
+            raise SystemExit("Use --iterate for the $0 scripted runs, or --model live --confirm-spend for a paid one.")
+        if not a.confirm_spend:
             raise SystemExit("Refusing to call the API without --confirm-spend. Run with --estimate first.")
         from budget_app.agent import anthropic_chat_model
         name = a.model.split(":", 1)[1] if ":" in a.model else "claude-opus-5-5"
