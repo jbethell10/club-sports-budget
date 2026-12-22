@@ -41,44 +41,51 @@ see [How it works](docs/how-it-works.md).
 | Sorting transactions into categories, real model | 18 of 19 held-out cases right. The keyword baseline got 79%. |
 | Drafting a funding request, real model | Broke no funding rules, but did no better than copying last year's paid lines |
 | Finding the right rule, 26 questions | Always in the top three. Ranked first 73% of the time. |
-| Safety checks | 587 tests, including 410 runs against deliberately hostile fake models |
+| Safety checks | 619 tests, including 410 runs against deliberately hostile fake models |
 
 **What isn't proven yet:** the real-model results came from an earlier version with my own agent loop. The current LangChain
 version and the Researcher have only run with scripted stand-ins. Every experiment, including the failures, is in the
 [categorization log](evals/LOG.md) and the [budget agent log](evals/BUDGET_LOG.md).
 
-## Run it
+## Use it for your club
 
-You need Python 3.11.
+Each club runs its own copy on an officer's computer, with its own database and its own Anthropic API key. You need Python 3.11, 3.12 or 3.13.
+
+1. [Download the project](https://github.com/jbethell10/club-sports-budget/archive/refs/heads/master.zip) and unzip it, or clone it.
+2. Start it. On a Mac, double-click `start.command`. If your Mac blocks it, open Terminal, type `bash ` with a space, drag the file
+   in and press Enter. On Windows, double-click `start.bat`.
+   The first start installs everything and asks for your API key.
+3. In the page that opens, name your club and choose who funds you: undergraduate ASSU funding, the Graduate Student Council, or another
+   funder whose guidelines you upload.
+4. Under **Club settings**, add the funder's current guidelines. Under **Transactions**, import your spending. Under **Funding request**,
+   import last year's application if you have it.
+5. Draft the request, fix what needs fixing, approve it, and download it as CSV.
+
+Spending can come from Venmo, a university transfers report, or any other table saved as CSV: the page asks which column is which.
+
+Your data stays in `private/` and your key in `.env`. Git ignores both. When you draft, your spending descriptions and past lines go to Anthropic.
+Names of people on Venmo are replaced first, but a name typed into another description may not be. A draft stops at $3 and a day at $10; set
+`TEAM_RUN_CAP_USD` and `AGENT_DAILY_CAP_USD` in `.env` to change that.
+
+## Try the demo
+
+An invented club with free scripted agents, so it needs no key:
 
 ```bash
-python3.11 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python scripts/seed_demo.py            # invented data, and sign-in tokens in .dev/tokens.json
-.venv/bin/uvicorn budget_app.api:app --port 8100
+./start.command --demo          # Windows: start.bat --demo
 ```
 
-Open http://localhost:8100, paste the `financial_officer` token, then choose **Funding request** and **Draft next year's request**.
-This is free and uses scripted agents. The first draft downloads an 80 MB search model.
-
-Or run the agent team in the terminal:
-
-```bash
-.venv/bin/python scripts/rag_demo.py start
-.venv/bin/python scripts/rag_demo.py approve 1 --name "Your Name"
-```
-
-Run the tests with `.venv/bin/python -m pytest -q`.
+Choose **Funding request**, then **Draft**. The first draft downloads an 80 MB search model. Run the tests with
+`.venv/bin/python -m pytest -q`.
 
 <details>
-<summary><b>Using a real model or another funder</b></summary>
+<summary><b>For developers</b></summary>
 
-- **Real model:** start the server with `AGENT_ENABLED=1` and an `ANTHROPIC_API_KEY`. This costs money. Runs are capped by
-  `TEAM_RUN_CAP_USD` (default 2) and `AGENT_DAILY_CAP_USD` (default 5).
+- **Terminal demo:** `.venv/bin/python scripts/rag_demo.py start`, then `scripts/rag_demo.py approve 1 --name "Your Name"`.
+- **Lost sign-in code:** `./start.command --new-code "Your Name"`.
 - **Score the categorizer:** `.venv/bin/python -m evals.run_eval --iterate` is free. `--model live --estimate` shows the cost of a
   real run without spending anything.
-- **Another funder:** set `BUDGET_POLICY` to a pack in `policies/`, and `BUDGET_HANDBOOK` to a private Markdown handbook.
-- **Keys:** keep them in a git-ignored `.env`.
+- **Another funder with enforced limits:** add a JSON file to `policies/`. It shows up in the page by itself.
 
 </details>
 
@@ -90,7 +97,7 @@ Run the tests with `.venv/bin/python -m pytest -q`.
 | `evals/` | Test cases, baselines, scorers and result logs |
 | `policies/` | Funder rules as data, so a new funder needs no new code |
 | `scripts/` | Demo, sample data, anonymizer and mutation check |
-| `tests/` | 587 tests |
+| `tests/` | 619 tests |
 | `docs/` | Design detail and checked sources |
 
 <details>
@@ -100,7 +107,12 @@ Run the tests with `.venv/bin/python -m pytest -q`.
 |---|---|
 | `budget_app/db.py` | SQLite schema and append-only triggers |
 | `budget_app/ledger.py` | add, reverse, label, list transactions; budgets |
-| `budget_app/importer.py` | CSV import (two fake formats), dedupe, error reporting |
+| `budget_app/importer.py` | CSV import: known formats, or any table with columns the person picks |
+| `budget_app/__main__.py` | starts the app: key prompt, private database, browser |
+| `budget_app/clubs.py` | first-time setup, funder choice, people |
+| `budget_app/guidelines.py` | the funder's PDF or text, split for searching |
+| `budget_app/edits.py` | a person's changes to a draft, through the same rule checks |
+| `budget_app/privacy.py` | hides Venmo names from the models |
 | `budget_app/summary.py` | budget vs actual, per-event totals |
 | `budget_app/auth.py` | users, roles, hashed dev tokens |
 | `budget_app/api.py` | FastAPI endpoints; account comes from the token, other club's ids give 404 |
@@ -124,5 +136,7 @@ Run the tests with `.venv/bin/python -m pytest -q`.
 ## Limitations
 
 - Sign-in is for local use only. Don't host it on the internet as it is.
-- The funder in the demo is invented. The Stanford (ASSU) rules were copied by hand and haven't been confirmed with ASSU.
+- The funder in the demo is invented. The Stanford rules (ASSU and GSC, 2026-27) were entered by hand from the public documents and haven't been
+  confirmed with either. Add the current guidelines and read the rule behind each line before you submit.
+- The start scripts were tested on Linux, not yet on a Mac or on Windows.
 - Approving a draft only marks it approved. Nothing is sent to a funder.
