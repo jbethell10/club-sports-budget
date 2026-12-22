@@ -1,0 +1,52 @@
+{
+  "id": "gsc-graduate-2026-27",
+  "name": "Graduate Student Council Funding (Stanford, 2026-27 policies)",
+  "sources": [
+    "GSC Funding Policies 2026-27 (public Google Doc linked from the ASSU funding pages)"
+  ],
+  "guidelines_url": "https://docs.google.com/document/d/1wcuieuFh7RqmhaAopGHhJbcJJHPMAh4ELjY1CuM5arM",
+  "verified": false,
+  "note": "Entered on 2026-12-22 from the public document above. Not confirmed with the GSC. For groups with mostly graduate members: if 30 to 69% of your members are graduates, your limit is $7,000 times that share. Check the current document before you submit.",
+  "grant": {
+    "min_request_cents": 0,
+    "max_request_cents": 700000,
+    "max_yoy_increase_pct": 5,
+    "description_max_chars": 240,
+    "source": "GSC 2026-27 funding policies: annual limit of $7,000 for groups with at least 70% graduate members, and a yearly growth limit of at most 5%"
+  },
+  "accounts": {
+    "2900": "Honoraria",
+    "2910": "Event Services",
+    "2920": "Event Food",
+    "2930": "Marketing & Printing",
+    "2940": "Costumes & Uniforms",
+    "2945": "Storage",
+    "2950": "Office & Event Supplies",
+    "2955": "Equipment",
+    "2960": "Meeting Food",
+    "2970": "Royalties",
+    "2980": "Registration & Tickets",
+    "2990": "Travel"
+  },
+  "rules": [
+    {"id": "event_food_cap", "type": "unit_cap", "accounts": ["2920"], "severity": "error", "unit": "student", "max_cents": 2000, "pattern": ".", "message": "Food and drink at events is funded up to $20 per student. The amount falls for each further event in the same quarter: $20, $15, $10 for the next three, then $5.", "source": "GSC 2026-27 funding policies, event food"},
+    {"id": "event_size", "type": "docs_required", "accounts": ["2920"], "message": "Food is funded only for events with 10 or more people. Give the expected number of students.", "source": "GSC 2026-27 funding policies, event food"},
+    {"id": "open_events", "type": "open_to_all_required", "accounts": ["2920"], "severity": "error", "message": "Events must be open to all graduate students.", "source": "GSC 2026-27 funding policies, eligibility"},
+    {"id": "alcohol_share", "type": "text_match", "accounts": ["2920"], "severity": "warning", "pattern": "\\b(alcohol|beer|wine)\\b", "message": "Alcohol may be at most 50% of the food and drink budget.", "source": "GSC 2026-27 funding policies, alcohol"},
+    {"id": "athletic_coaching", "type": "text_match", "accounts": ["2900"], "severity": "warning", "pattern": "\\bcoach(es|ing)?\\b", "message": "Athletic coaching must go through the Athletics Department.", "source": "GSC 2026-27 funding policies, services"},
+    {"id": "speaker_fee", "type": "docs_required", "accounts": ["2900"], "pattern": "\\b(speakers?|honorari\\w+|lectures?)\\b", "message": "Speaker fees have a target of $10 per student attending. Above that they need a quote.", "source": "GSC 2026-27 funding policies, honoraria"},
+    {"id": "marketing_cap", "type": "unit_cap", "accounts": ["2930"], "severity": "error", "unit": "quarter", "max_cents": 4000, "pattern": "\\b(marketing|flyers?|posters?|advertis\\w*|ads?)\\b", "message": "Marketing is funded up to $40 per quarter and up to $40 per event.", "source": "GSC 2026-27 funding policies, marketing"},
+    {"id": "banner_cap", "type": "unit_cap", "accounts": ["2930"], "severity": "error", "unit": "banner", "max_cents": 10000, "pattern": "\\bbanners?\\b", "message": "Reusable banners are funded up to $100.", "source": "GSC 2026-27 funding policies, banners"},
+    {"id": "uniform_cap", "type": "unit_cap", "accounts": ["2940"], "severity": "error", "unit": "player", "max_cents": 4999, "pattern": "\\b(uniforms?|jerseys?|shorts|socks|kits?|singlets?)\\b", "message": "Club sports uniforms are funded at under $50 per person per year, and only if they are required to compete.", "source": "GSC 2026-27 funding policies, uniforms"},
+    {"id": "apparel", "type": "text_match", "accounts": ["*"], "severity": "error", "pattern": "\\b(warm-?ups?|hoodies?|t-?shirts?|jackets?|hats?|beanies?)\\b", "message": "Warm-up clothing, branded items and leadership apparel are not funded.", "source": "GSC 2026-27 funding policies, uniforms"},
+    {"id": "no_swag", "type": "text_match", "accounts": ["*"], "severity": "error", "pattern": "\\b(swag|giveaways?|merch|merchandise)\\b", "message": "Giveaways and membership swag are not funded.", "source": "GSC 2026-27 funding policies, giveaways"},
+    {"id": "docs_storage", "type": "docs_required", "accounts": ["2945"], "message": "Show that you looked for free storage on campus, and attach competing quotes with the monthly cost and number of months.", "source": "GSC 2026-27 funding policies, storage"},
+    {"id": "prize_cap", "type": "unit_cap", "accounts": ["2950"], "severity": "error", "unit": "prize", "max_cents": 2500, "pattern": "\\b(awards?|prizes?|trophy|trophies|medals?)\\b", "message": "Prizes are capped at $25 and usually not recommended. Explain why they are needed.", "source": "GSC 2026-27 funding policies, prizes"},
+    {"id": "docs_equipment", "type": "docs_required", "accounts": ["2955"], "min_amount_cents": 10001, "message": "Equipment over $100 must be essential, impossible to borrow and cheaper than renting. Attach an itemized list. It becomes GSC property.", "source": "GSC 2026-27 funding policies, equipment"},
+    {"id": "meeting_food", "type": "text_match", "accounts": ["2960"], "severity": "warning", "pattern": ".", "message": "Food for officer meetings, information updates and elections is not funded, and other meeting food is usually not recommended.", "source": "GSC 2026-27 funding policies, meeting food"},
+    {"id": "docs_registration", "type": "docs_required", "accounts": ["2980"], "message": "Club sports registration is at the GSC's discretion and needs documentation. Conference attendance and other student registration fees are not funded.", "source": "GSC 2026-27 funding policies, registration"},
+    {"id": "no_flights", "type": "text_match", "accounts": ["2990"], "severity": "error", "pattern": "\\b(air ?fares?|flights?)\\b", "message": "Flights are never funded.", "source": "GSC 2026-27 funding policies, travel"},
+    {"id": "competition_travel_cap", "type": "unit_cap", "accounts": ["2990"], "severity": "error", "unit": "student", "max_cents": 9999, "pattern": "\\b(competitions?|tournaments?|championships?|away|matches|games?|van|vans|bus|buses|charter|hotels?|lodging)\\b", "message": "Travel to club sports competitions within the US is funded at under $100 per graduate student, and only if other sources can't cover it.", "source": "GSC 2026-27 funding policies, club sports travel"},
+    {"id": "docs_quote", "type": "docs_required", "accounts": ["*"], "min_amount_cents": 50001, "message": "Requests over $500 need a quote.", "source": "GSC 2026-27 funding policies, request thresholds"}
+  ]
+}

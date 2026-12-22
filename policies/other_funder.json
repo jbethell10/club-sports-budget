@@ -1,0 +1,30 @@
+{
+  "id": "other-funder",
+  "name": "Another funder (upload its guidelines)",
+  "sources": [
+    "The club's own upload"
+  ],
+  "guidelines_url": "",
+  "verified": false,
+  "note": "No funder rules are built in, so upload the funder's guidelines after setup: the AI team quotes rules from them. Code still checks the arithmetic, the evidence and every quote, but it can't enforce this funder's limits for you. Uses Stanford's account codes.",
+  "grant": {
+    "min_request_cents": 0,
+    "description_max_chars": 240,
+    "source": ""
+  },
+  "accounts": {
+    "2900": "Honoraria",
+    "2910": "Event Services",
+    "2920": "Event Food",
+    "2930": "Marketing & Printing",
+    "2940": "Costumes & Uniforms",
+    "2945": "Storage",
+    "2950": "Office & Event Supplies",
+    "2955": "Equipment",
+    "2960": "Meeting Food",
+    "2970": "Royalties",
+    "2980": "Registration & Tickets",
+    "2990": "Travel"
+  },
+  "rules": []
+}

@@ -3,6 +3,7 @@
   "name": "Example Student Activities Fund (invented)",
   "sources": ["Invented for demos and evals. Not a real funder."],
   "verified": false,
+  "demo_only": true,
   "note": "Everything here is made up. It pairs with policies/handbooks/example_funder.md so rule search can be shown and scored without publishing a real funder's documents.",
   "grant": {"min_request_cents": 750000, "max_yoy_increase_pct": 4, "description_max_chars": 240, "source": "Example handbook, section 1"},
   "accounts": {"2900": "Honoraria", "2910": "Event Services", "2920": "Event Food", "2930": "Marketing", "2940": "Uniforms", "2945": "Storage",

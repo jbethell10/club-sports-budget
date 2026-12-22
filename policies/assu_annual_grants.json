@@ -7,6 +7,7 @@
     "ASSU Annual Grant application as exported from GrantEd (account codes)"
   ],
   "verified": false,
+  "superseded_by": "assu-undergraduate-2026-27",
   "note": "Rules transcribed by hand from the documents above. Not confirmed with ASSU. Where the 2024-25 PDF and the 2026 email disagree, the email wins.",
   "grant": {
     "min_request_cents": 750000,
