@@ -17,7 +17,8 @@ from pydantic import BaseModel, Field
 import json
 
 from . import agent as agent_mod
-from . import ledger, queue, summary
+from . import drafting, ledger, queue, summary
+from .application import import_application_csv
 from .auth import User, user_for_token
 from .db import connect
 from .importer import ImportResult, import_csv
@@ -27,8 +28,12 @@ app = FastAPI(title="Club Sports Budget")
 WEB = Path(__file__).resolve().parent / "web"
 
 
+def db_path() -> str:
+    return os.environ.get("BUDGET_DB", "budget.db")
+
+
 def get_conn():
-    conn = connect(os.environ.get("BUDGET_DB", "budget.db"))
+    conn = connect(db_path())
     try:
         yield conn
     finally:
@@ -203,18 +208,89 @@ def get_model():
     """Real model. Off unless AGENT_ENABLED=1, because every run costs money."""
     if os.environ.get("AGENT_ENABLED") != "1":
         raise HTTPException(503, "agent is disabled (set AGENT_ENABLED=1 to allow paid model calls)")
-    return agent_mod.AnthropicModel(os.environ.get("AGENT_MODEL", "claude-opus-5-5"))
+    return agent_mod.anthropic_chat_model(os.environ.get("AGENT_MODEL", "claude-opus-5-5"))
 
 
 @app.post("/api/agent/run")
 def run_agent_endpoint(user: User = Depends(writer), conn=Depends(get_conn), model=Depends(get_model)):
+    return agent_mod.run_agent(conn, user.account_id, model, max_usd=spend_cap(conn, user, "AGENT_RUN_CAP_USD", "1"), label=f"api:{user.name}")
+
+
+def spend_cap(conn, user: User, env: str, default: str) -> float:
+    """What one run may spend: its own cap, or whatever is left of the club's daily budget if that is less."""
     daily_cap = float(os.environ.get("AGENT_DAILY_CAP_USD", "5"))
     spent = conn.execute("SELECT IFNULL(SUM(cost_usd),0) FROM agent_runs WHERE account_id=? AND date(started_at)=date('now')",
                          (user.account_id,)).fetchone()[0]
     if spent >= daily_cap:
         raise HTTPException(429, f"daily agent budget of ${daily_cap:.2f} reached")
-    cap = min(float(os.environ.get("AGENT_RUN_CAP_USD", "1")), daily_cap - spent)
-    return agent_mod.run_agent(conn, user.account_id, model, max_usd=cap, label=f"api:{user.name}")
+    return min(float(os.environ.get(env, default)), daily_cap - spent)
+
+
+# ---- funding request drafts (the agent team) --------------------------------------------------
+
+def team_mode() -> dict:
+    """Live models only when the server says so; otherwise the free scripted stand-ins, clearly labelled on the page."""
+    if os.environ.get("AGENT_ENABLED") == "1":
+        name = os.environ.get("AGENT_MODEL", "claude-opus-5-5")
+        return {"live": True, "model": name, "make": lambda: drafting.live_models(name)}
+    return {"live": False, "model": "practice", "make": drafting.practice_models}
+
+
+@app.exception_handler(drafting.NotNow)
+def not_now(_, exc: drafting.NotNow):
+    from fastapi.responses import JSONResponse
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.get("/api/drafts")
+def drafts(user: User = Depends(current_user), conn=Depends(get_conn), mode=Depends(team_mode)):
+    past = drafting.last_cycle(conn, user.account_id)
+    return {"live": mode["live"], "model": mode["model"], "funder": drafting.policy().name,
+            "last_application": {"cycle": past[0], "award_cents": past[1]} if past else None,
+            "drafts": drafting.list_drafts(conn, db_path(), user.account_id)}
+
+
+@app.post("/api/drafts", status_code=202)
+def new_draft(user: User = Depends(writer), conn=Depends(get_conn), mode=Depends(team_mode)):
+    cap = spend_cap(conn, user, "TEAM_RUN_CAP_USD", "2") if mode["live"] else 1.0
+    return {"id": drafting.start_draft(conn, db_path(), user.account_id, mode["make"], cap)}
+
+
+@app.get("/api/drafts/{draft_id}")
+def one_draft(draft_id: int, user: User = Depends(current_user), conn=Depends(get_conn)):
+    return drafting.draft_view(conn, db_path(), user.account_id, draft_id)
+
+
+@app.post("/api/drafts/{draft_id}/continue", status_code=202)
+def continue_draft(draft_id: int, user: User = Depends(writer), conn=Depends(get_conn), mode=Depends(team_mode)):
+    cap = spend_cap(conn, user, "TEAM_RUN_CAP_USD", "2") if mode["live"] else 1.0
+    drafting.continue_draft(conn, db_path(), user.account_id, draft_id, mode["make"], cap)
+    return {"ok": True}
+
+
+@app.post("/api/drafts/{draft_id}/review")
+def review_draft(draft_id: int, body: DecisionBody, user: User = Depends(writer), conn=Depends(get_conn)):
+    """The reviewer's name comes from the sign-in, never from the request."""
+    return {"status": drafting.review_draft(conn, db_path(), user.account_id, draft_id, body.decision,
+                                            f"{user.name} ({user.role.replace('_', ' ')})", body.note)}
+
+
+@app.get("/api/drafts/{draft_id}/export")
+def export_draft(draft_id: int, user: User = Depends(current_user), conn=Depends(get_conn)):
+    return {"filename": f"funding-request-draft-{draft_id}.csv", "csv": drafting.export_csv(conn, user.account_id, draft_id)}
+
+
+class ApplicationBody(BaseModel):
+    cycle: str = Field(pattern=r"^\d{4}-\d{4}$")
+    csv_text: str = Field(max_length=1_000_000)
+
+
+@app.post("/api/applications/import")
+def import_application(body: ApplicationBody, user: User = Depends(writer), conn=Depends(get_conn)):
+    try:
+        return import_application_csv(conn, user.account_id, body.cycle, body.csv_text)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
 
 
 # ---- the page ------------------------------------------------------------------------------

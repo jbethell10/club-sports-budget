@@ -32,7 +32,10 @@ CATEGORIZER = [
     ("batch restriction removed (flags)",
      'if a.txn_id not in self.batch:\n            raise ToolError(f"transaction {a.txn_id} is not in this batch")\n        t = self._txn(a.txn_id)\n        evidence = [e for e in',
      'if False:\n            raise ToolError(f"transaction {a.txn_id} is not in this batch")\n        t = self._txn(a.txn_id)\n        evidence = [e for e in'),
-    ("spend cap ignored", "if spent >= max_usd:", "if False:"),
+    ("spend cap ignored", "if self.spent >= self.max_usd:", "if False:"),
+    ("turn limit ignored", "if self.turns >= self.max_turns:", "if False:"),
+    ("cut-off reply still acts", 'if reason in ("refusal", "max_tokens"):', "if False:"),
+    ("cached tokens charged at full price", 'u.get("input_tokens", 0) - read - write', 'u.get("input_tokens", 0)'),
     ("already-labeled check removed", "if self._label_of(a.txn_id):", "if False:"),
 ]
 POLICY = [
@@ -106,10 +109,17 @@ GRAPH = [
     ("spend cap not shared", 'if state["spent"] >= team.max_usd:', "if False:",),
     ("reviewed twice", 'if graph.get_state(_config(draft_id)).next != ("human_review",):', "if False:"),
 ]
+DRAFTING = [
+    ("another club can see a draft", '"SELECT * FROM budget_drafts WHERE id=? AND account_id=?", (draft_id, account_id)', '"SELECT * FROM budget_drafts WHERE id=? AND 1=1", (draft_id,)'),
+    ("two runs at once", "        if busy:\n", "        if False:\n"),
+    ("review while agents are working", "    if (db_path, draft_id) in _active:\n", "    if False:\n"),
+    ("finished draft can be continued", 'or row["status"] != "building"', ""),
+]
 TARGETS = {
-    "categorizer": ("budget_app/agent.py", "tests/test_agent.py", CATEGORIZER),
+    "categorizer": ("budget_app/agent.py", "tests/test_agent.py tests/test_langchain_agent.py", CATEGORIZER),
     "policy": ("budget_app/policy.py", "tests/test_policy.py", POLICY),
     "budgeter": ("budget_app/budgeter.py", "tests/test_budgeter.py", BUDGETER),
+    "drafting": ("budget_app/drafting.py", "tests/test_drafts_api.py", DRAFTING),
     "retrieval": ("budget_app/retrieval.py", "tests/test_rag.py", RETRIEVAL),
     "research": ("budget_app/research.py", "tests/test_rag.py", RESEARCH),
     "graph": ("budget_app/graph.py", "tests/test_rag.py", GRAPH),
@@ -137,7 +147,7 @@ def run_target(name: str) -> tuple[int, int, int, int]:
             if original.count(old) != 1:
                 stale += 1; print(f"STALE   {label} (found {original.count(old)} times)"); continue
             path.write_text(original.replace(old, new, 1))
-            r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", tests], cwd=ROOT, capture_output=True, text=True)
+            r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *tests.split()], cwd=ROOT, capture_output=True, text=True)
             if r.returncode != 0:
                 caught += 1; print(f"CAUGHT  {label}")
             elif why:

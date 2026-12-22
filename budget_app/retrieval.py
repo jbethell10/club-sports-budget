@@ -22,6 +22,10 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable, Optional
 
+from chromadb.config import Settings
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 from pydantic import BaseModel
 
 from .policy import POLICY_DIR, Policy
@@ -135,20 +139,32 @@ def fuse(*rankings: list[str]) -> list[str]:
     return sorted(score, key=lambda i: (-score[i], i))
 
 
+class LocalEmbeddings(Embeddings):
+    """LangChain's interface for "turn text into numbers", around any local function that does it."""
+
+    def __init__(self, fn: Embedder):
+        self.fn = fn
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self.fn(texts)
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.fn([text])[0]
+
+
 class RuleIndex:
     def __init__(self, chunks: list[Chunk], embed: Embedder):
-        import chromadb
-        from chromadb.config import Settings
         if not chunks:
             raise ValueError("nothing to index")
         self.chunks = {c.id: c for c in chunks}
         if len(self.chunks) != len(chunks):
             raise ValueError("duplicate chunk ids")
-        self.embed = embed
         self.words = BM25({c.id: self._indexed_text(c) for c in chunks})
-        client = chromadb.EphemeralClient(settings=Settings(anonymized_telemetry=False))
-        self.store = client.create_collection(f"rules-{uuid.uuid4().hex}", metadata={"hnsw:space": "cosine"}, embedding_function=None)
-        self.store.add(ids=list(self.chunks), embeddings=embed([self._indexed_text(c) for c in chunks]))
+        # LangChain's Chroma vector store, in memory. The random name keeps two indexes in one process apart.
+        self.store = Chroma(collection_name=f"rules-{uuid.uuid4().hex}", embedding_function=LocalEmbeddings(embed),
+                            client_settings=Settings(anonymized_telemetry=False), collection_metadata={"hnsw:space": "cosine"})
+        self.store.add_documents([Document(page_content=self._indexed_text(c), metadata={"chunk_id": c.id}) for c in chunks],
+                                 ids=list(self.chunks))
 
     @staticmethod
     def _indexed_text(c: Chunk) -> str:
@@ -168,8 +184,8 @@ class RuleIndex:
             return []
         rankings = []
         if mode in ("hybrid", "meaning"):
-            hit = self.store.query(query_embeddings=self.embed([query]), ids=sorted(allowed), n_results=len(allowed))
-            rankings.append(hit["ids"][0])
+            found = self.store.similarity_search(query, k=len(allowed), filter={"chunk_id": {"$in": sorted(allowed)}})
+            rankings.append([d.metadata["chunk_id"] for d in found])
         if mode in ("hybrid", "words"):
             rankings.append(self.words.rank(query, allowed))
         return [self.chunks[i] for i in fuse(*rankings)[:k]]

@@ -119,7 +119,7 @@ def check_line(policy: Policy, line: BudgetLine, index: Optional[int] = None) ->
             if line.open_to_all is False:
                 add(r.severity, r.id, r.message, r.source)
             elif line.open_to_all is None:
-                add("document", r.id, "Confirm this event is open to all Stanford students.", r.source)
+                add("document", r.id, "Confirm this event is open to all students.", r.source)
         elif r.type == "text_match":
             if r.pattern and re.search(r.pattern, text):
                 add(r.severity, r.id, r.message, r.source)

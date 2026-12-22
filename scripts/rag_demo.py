@@ -27,8 +27,8 @@ DB, CHECKPOINTS = ROOT / ".dev" / "demo.db", ROOT / ".dev" / "demo_checkpoints.d
 def make_team(conn, club, live: bool, cap: float) -> Team:
     policy = load_policy("example_funder")
     if live:
-        from budget_app.agent import AnthropicModel
-        agents = [AnthropicModel() for _ in range(4)]
+        from budget_app.agent import anthropic_chat_model
+        agents = [anthropic_chat_model() for _ in range(4)]
     else:
         agents = [Accountant("history"), Researcher(), PolicyAgent(), Skeptic()]
     return Team(conn, policy, build_index(conn, club, policy), *agents, max_usd=cap)

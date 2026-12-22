@@ -14,6 +14,12 @@ import statistics
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional, Protocol
 
+from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field, ValidationError
 
 from . import queue
@@ -232,6 +238,7 @@ class ModelTurn:
 
 
 class Model(Protocol):
+    """A scripted stand-in. Real models are LangChain chat models (see anthropic_chat_model)."""
     name: str
     def step(self, system: str, messages: list, tools: list) -> ModelTurn: ...
 
@@ -246,22 +253,57 @@ def cost_usd(model: str, t: ModelTurn) -> float:
     return (t.input_tokens * i + t.output_tokens * o + t.cache_read_tokens * cr + t.cache_write_tokens * cw) / 1e6
 
 
-class AnthropicModel:
-    """The real thing. Credentials come from the environment or `ant auth login`; nothing is read here."""
+def anthropic_chat_model(name: str = "claude-opus-5-5", effort: str = "medium"):
+    """The real thing, as a LangChain chat model. Credentials come from the environment; nothing is read here.
+    Everything below only relies on LangChain's BaseChatModel, so another provider's chat model can be passed instead
+    (add its price to PRICES first, or the spend cap will use the most expensive one)."""
+    from langchain_anthropic import ChatAnthropic   # imported lazily so tests and $0 runs never need credentials
+    return ChatAnthropic(model=name, name=name, max_tokens=16000, thinking={"type": "adaptive"}, output_config={"effort": effort},
+                         model_kwargs={"cache_control": {"type": "ephemeral"}})
 
-    def __init__(self, name: str = "claude-opus-5-5", effort: str = "medium"):
-        import anthropic  # imported lazily so tests and $0 runs never need credentials
-        self.client, self.name, self.effort = anthropic.Anthropic(), name, effort
 
-    def step(self, system, messages, tools) -> ModelTurn:
-        r = self.client.messages.create(
-            model=self.name, max_tokens=16000, system=system, tools=tools, messages=messages,
-            thinking={"type": "adaptive"}, output_config={"effort": self.effort},
-            cache_control={"type": "ephemeral"})
-        calls = [ToolCall(b.id, b.name, b.input) for b in r.content if b.type == "tool_use"]
-        u = r.usage
-        return ModelTurn(r.stop_reason, calls, r.content, u.input_tokens, u.output_tokens,
-                         getattr(u, "cache_read_input_tokens", 0) or 0, getattr(u, "cache_creation_input_tokens", 0) or 0)
+class StepChatModel(BaseChatModel):
+    """Lets a scripted stand-in (anything with .step) pose as a LangChain chat model, so tests and $0 demos go through
+    exactly the same agent code as a real model."""
+    inner: Any
+
+    @property
+    def _llm_type(self) -> str:
+        return "scripted"
+
+    def bind_tools(self, tools, **kwargs):
+        return self.bind(tools=[{"name": t.name, "description": t.description, "input_schema": t.args_schema} for t in tools])
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        system, plain = "", []
+        for m in messages:
+            if isinstance(m, SystemMessage):
+                system = m.content
+            elif isinstance(m, ToolMessage):
+                block = {"type": "tool_result", "tool_use_id": m.tool_call_id, "content": m.content, "is_error": m.status == "error"}
+                if plain[-1]["role"] == "user":
+                    plain[-1]["content"].append(block)          # all results of one turn go back together
+                else:
+                    plain.append({"role": "user", "content": [block]})
+            else:
+                plain.append({"role": "assistant" if isinstance(m, AIMessage) else "user", "content": m.content})
+        t = self.inner.step(system, plain, kwargs.get("tools", []))
+        msg = AIMessage(content=t.raw_content or "", tool_calls=[{"id": c.id, "name": c.name, "args": c.input} for c in t.tool_calls],
+                        response_metadata={"stop_reason": t.stop_reason},
+                        usage_metadata={"input_tokens": t.input_tokens + t.cache_read_tokens + t.cache_write_tokens, "output_tokens": t.output_tokens,
+                                        "total_tokens": t.input_tokens + t.cache_read_tokens + t.cache_write_tokens + t.output_tokens,
+                                        "input_token_details": {"cache_read": t.cache_read_tokens, "cache_creation": t.cache_write_tokens}})
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+
+def message_cost(model_name: str, m: AIMessage) -> float:
+    """Dollars for one reply. LangChain's input_tokens *includes* cached tokens, which have their own prices, so split them out."""
+    u = m.usage_metadata or {}
+    d = u.get("input_token_details") or {}
+    read = d.get("cache_read") or 0
+    write = sum(d.get(k) or 0 for k in ("cache_creation", "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"))
+    return cost_usd(model_name, ModelTurn("", input_tokens=u.get("input_tokens", 0) - read - write, output_tokens=u.get("output_tokens", 0),
+                                          cache_read_tokens=read, cache_write_tokens=write))
 
 
 # ---- the loop ------------------------------------------------------------------------------
@@ -312,33 +354,66 @@ def run_agent(conn, account_id: int, model: Model, batch_size: int = 10, max_tur
     return RunResult(run_id=run_id, status=status, turns=turns, cost_usd=round(spent, 4), proposals=n, tool_errors=errors)
 
 
-def tool_loop(conn, model: Model, system: str, tool_specs: list, toolbox, first_message: str, run_id: int,
+class Guard(AgentMiddleware):
+    """Our rules, wrapped around LangChain's agent loop. LangChain decides *when* to call the model and the tools; this decides
+    whether each call is allowed, runs every tool through the toolbox's checks, and writes down what happened."""
+
+    def __init__(self, conn, model_name: str, toolbox, run_id: int, seq: int, spent: float, max_turns: int, max_usd: float):
+        super().__init__()
+        self.conn, self.model_name, self.toolbox, self.run_id = conn, model_name, toolbox, run_id
+        self.seq, self.spent, self.max_turns, self.max_usd = seq, spent, max_turns, max_usd
+        self.turns, self.errors, self.status = 0, 0, "done"
+
+    def _stop(self, status: str) -> AIMessage:
+        self.status = status
+        return AIMessage(content=f"(stopped by code: {status})")       # a reply with no tool calls ends the loop
+
+    def wrap_model_call(self, request, handler):
+        if self.spent >= self.max_usd:
+            return self._stop("budget_exceeded")
+        if self.turns >= self.max_turns:
+            return self._stop("max_turns")
+        response = handler(request)
+        reply = response.result[-1]
+        self.turns += 1
+        cost = message_cost(self.model_name, reply)
+        self.spent += cost
+        # recorded per reply, so money spent before a crash still counts toward the daily cap
+        self.conn.execute("UPDATE agent_runs SET cost_usd = cost_usd + ? WHERE id=?", (cost, self.run_id))
+        self.conn.commit()
+        reason = reply.response_metadata.get("stop_reason")
+        if reason in ("refusal", "max_tokens"):
+            return self._stop(reason)                                  # safe failure: its tool calls are never run
+        return response
+
+    def wrap_tool_call(self, request, handler):
+        """Never calls handler: the toolbox validates the input, runs the tool and turns any failure into a readable error."""
+        call = request.tool_call
+        res, is_err = self.toolbox.call(call["name"], call["args"])
+        self.errors += is_err
+        self.seq += 1
+        self.conn.execute("INSERT INTO agent_steps (run_id, seq, tool, input_json, result_json, is_error) VALUES (?,?,?,?,?,?)",
+                          (self.run_id, self.seq, call["name"], json.dumps(call["args"], default=str), json.dumps(res), int(is_err)))
+        self.conn.commit()
+        return ToolMessage(content=json.dumps(res), tool_call_id=call["id"], name=call["name"], status="error" if is_err else "success")
+
+
+def _langchain_tool(spec: dict) -> StructuredTool:
+    def unreachable(**_):
+        raise RuntimeError("tools run through Guard.wrap_tool_call")
+    return StructuredTool(name=spec["name"], description=spec["description"], args_schema=spec["input_schema"], func=unreachable)
+
+
+def tool_loop(conn, model, system: str, tool_specs: list, toolbox, first_message: str, run_id: int,
               seq: int, spent: float, max_turns: int, max_usd: float):
-    """One conversation with the model: it calls tools, code answers, repeat until it stops or a limit hits.
-    Shared by the categorizer and the skeptic. Returns (status, turns, tool_errors, seq, spent)."""
-    messages: list = [{"role": "user", "content": first_message}]
-    status, turns, errors = "done", 0, 0
-    for _ in range(max_turns):
-        if spent >= max_usd:
-            status = "budget_exceeded"; break
-        turn = model.step(system, messages, tool_specs)
-        turns += 1
-        spent += cost_usd(model.name, turn)
-        if turn.stop_reason != "tool_use":
-            if turn.stop_reason in ("refusal", "max_tokens"):
-                status = turn.stop_reason  # safe failure: nothing more gets proposed
-            break
-        messages.append({"role": "assistant", "content": turn.raw_content})
-        results = []
-        for c in turn.tool_calls:
-            res, is_err = toolbox.call(c.name, c.input)
-            errors += is_err
-            seq += 1
-            conn.execute("INSERT INTO agent_steps (run_id, seq, tool, input_json, result_json, is_error) VALUES (?,?,?,?,?,?)",
-                         (run_id, seq, c.name, json.dumps(c.input, default=str), json.dumps(res), int(is_err)))
-            results.append({"type": "tool_result", "tool_use_id": c.id, "content": json.dumps(res), "is_error": is_err})
-        conn.commit()
-        messages.append({"role": "user", "content": results})  # all results in ONE message
-    else:
-        status = "max_turns"
-    return status, turns, errors, seq, spent
+    """One agent doing one job: the model asks for tools, code answers, repeat until it stops or a limit hits. LangChain's
+    create_agent runs the loop and Guard enforces our rules. Every agent in this app goes through here.
+    Returns (status, turns, tool_errors, seq, spent)."""
+    chat = model if isinstance(model, BaseChatModel) else StepChatModel(inner=model)
+    guard = Guard(conn, model.name, toolbox, run_id, seq, spent, max_turns, max_usd)
+    agent = create_agent(chat, [_langchain_tool(t) for t in tool_specs], system_prompt=system, middleware=[guard],
+                         checkpointer=False)                           # graph.py saves progress between agents, not inside one
+    # max_concurrency=1: tools share one database connection and later calls can depend on earlier ones, so run them in order
+    agent.invoke({"messages": [HumanMessage(first_message)]}, {"max_concurrency": 1, "recursion_limit": 10 * max_turns + 20})
+    conn.commit()
+    return guard.status, guard.turns, guard.errors, guard.seq, guard.spent

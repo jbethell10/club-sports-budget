@@ -147,7 +147,7 @@ if __name__ == "__main__":
     else:
         if a.model != "scripted" and not a.confirm_spend:
             raise SystemExit("Refusing to call the API without --confirm-spend. Run with --estimate first.")
-        from budget_app.agent import AnthropicModel
+        from budget_app.agent import anthropic_chat_model
         name = a.model.split(":", 1)[1] if ":" in a.model else "claude-opus-5-5"
-        r = score("live-team", a.seeds, lambda s: (AnthropicModel(name), AnthropicModel(name), AnthropicModel(name)), a.cap, a.label, a.keep_db)
+        r = score("live-team", a.seeds, lambda s: (anthropic_chat_model(name), anthropic_chat_model(name), anthropic_chat_model(name)), a.cap, a.label, a.keep_db)
         print(json.dumps(r, indent=1))

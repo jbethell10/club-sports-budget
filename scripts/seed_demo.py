@@ -15,10 +15,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from budget_app import ledger  # noqa: E402
+from budget_app.application import import_application_csv  # noqa: E402
 from budget_app.auth import create_user  # noqa: E402
 from budget_app.db import connect  # noqa: E402
 from budget_app.ledger import NewTransaction  # noqa: E402
 from budget_app.seed import create_club, load_demo  # noqa: E402
+from evals.budget_world import _csv as past_application_csv  # noqa: E402
 
 RULES = [("ALLOCATION", "University Allocation"), ("dues", "Dues"), ("bake sale", "Fundraising"),
          ("donation", "Fundraising"), ("INSURANCE", "Insurance"), ("FIELD RENTAL", "Facilities"),
@@ -47,6 +49,8 @@ for sem, plan in {"2025-Fall": {"Dues": 180_000, "University Allocation": 1_000_
     for cat, cents in plan.items():
         ledger.set_budget(conn, demo, sem, cat, cents)
 
+import_application_csv(conn, demo, "2026-2027", past_application_csv())   # invented: gives the AI team something to work from
+
 other = create_club(conn, "Other Club")   # exists to prove scoping: you never see its rows
 secret = ledger.add_transaction(conn, other, NewTransaction(
     posted_on=date(2025, 10, 1), amount_cents=-99_900, description="OTHER CLUB PRIVATE SPEND", source="manual"))
@@ -59,5 +63,6 @@ tokens = {
 }
 (ROOT / ".dev").mkdir(exist_ok=True)
 (ROOT / ".dev" / "tokens.json").write_text(json.dumps(tokens, indent=2))
+print("To try the AI team: sign in as financial_officer and open the Funding request tab.")
 print("Seeded. Tokens in .dev/tokens.json (paste one into the page to sign in).")
 print(f"Scoping check: transaction #{secret} belongs to Other Club; Demo Club tokens get 404 for it.")

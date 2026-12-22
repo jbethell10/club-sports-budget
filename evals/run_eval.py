@@ -83,8 +83,8 @@ def check(metrics: dict, cost: float, cap: float) -> dict:
 def make_model(name: str):
     if name.startswith("baseline-"):
         return Baseline(name.split("-", 1)[1])
-    from budget_app.agent import AnthropicModel
-    return AnthropicModel(name.split(":", 1)[1] if ":" in name else "claude-opus-5-5")
+    from budget_app.agent import anthropic_chat_model
+    return anthropic_chat_model(name.split(":", 1)[1] if ":" in name else "claude-opus-5-5")
 
 
 def one_run(model_name: str, label: str, cap: float = 2.0, quiet=False, model=None) -> dict:

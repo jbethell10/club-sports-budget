@@ -7,7 +7,7 @@
 
 LangGraph words, in this file:
   State             `TeamState`, a small dict every node can read. A node returns only the keys it wants to change.
-  Node              a function: state in, changes out. Agent nodes run the same tool loop as before (agent.py).
+  Node              a function: state in, changes out. Agent nodes run a LangChain agent (agent.py).
   Edge              what runs next. A *conditional* edge is a plain function that looks at the state and picks.
   Checkpoint        LangGraph saves the state after every node. If the program dies, it continues from the last one.
   Interrupt         human_review stops the graph and returns. Hours later, `resume` continues the same run.
@@ -161,14 +161,22 @@ def _config(draft_id: int) -> dict:
 def start(graph, team: Team, account_id: int, cycle: str, prior_award_cents: Optional[int], justification: str = "") -> int:
     """Run the agents until the draft is waiting for a person. Returns the draft id."""
     draft = create_draft(team.conn, account_id, cycle, team.policy, prior_award_cents, justification)
-    graph.invoke({"account_id": account_id, "draft_id": draft, "spent": 0.0, "statuses": {}, "research_rounds": 0, "revised": False,
-                  "decision": ""}, _config(draft))
+    run_draft(graph, account_id, draft)
     return draft
 
 
-def continue_after_crash(graph, draft_id: int) -> None:
-    """Pick up from the last saved node. The node that was interrupted runs again; earlier agents do not, and are not paid for twice."""
-    if graph.get_state(_config(draft_id)).next in ((), ("human_review",)):
+def run_draft(graph, account_id: int, draft: int) -> None:
+    graph.invoke({"account_id": account_id, "draft_id": draft, "spent": 0.0, "statuses": {}, "research_rounds": 0, "revised": False,
+                  "decision": ""}, _config(draft))
+
+
+def continue_after_crash(graph, draft_id: int, account_id: Optional[int] = None) -> None:
+    """Pick up from the last saved node. The node that was interrupted runs again; earlier agents do not, and are not paid for twice.
+    With account_id, a draft that stopped before its first checkpoint (say, the search index failed to load) starts from the top."""
+    state = graph.get_state(_config(draft_id))
+    if not state.created_at and account_id is not None:
+        return run_draft(graph, account_id, draft_id)
+    if state.next in ((), ("human_review",)):
         raise ValueError(f"draft {draft_id} has nothing left for the agents to do")
     graph.invoke(None, _config(draft_id))
 

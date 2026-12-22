@@ -10,8 +10,9 @@ number traces to a ledger row or a past application, and every quote is checked 
 - A categorization agent. One live run with a real model (2026-12-17, $0.48) got 18 of 19 test cases right. See `evals/LOG.md`.
 - Three budget agents (Accountant, Policy, Skeptic), run live on synthetic and real data. They follow the rules, but so far they have
   not beaten copying last year's paid lines. See `evals/BUDGET_LOG.md`.
-- A fourth agent, the Researcher, with rule search (RAG) and a LangGraph workflow. **Tested with scripted stand-ins only so far;
-  not yet run with a real model.** See [Rule search and the agent graph](#rule-search-and-the-agent-graph).
+- A fourth agent, the Researcher, with rule search (RAG), a LangGraph workflow, and a Funding request page to run and approve it.
+  All agents now run on LangChain. **The LangChain version has been tested with scripted stand-ins only, not yet with a real model;**
+  the live results above came from the earlier hand-written loop. See [Rule search and the agent graph](#rule-search-and-the-agent-graph).
 
 ## Setup
 
@@ -29,6 +30,11 @@ Run the app:
 .venv/bin/uvicorn budget_app.api:app --port 8100
 # open http://localhost:8100 and paste a token (president, financial_officer, advisor)
 ```
+
+To see the AI team, sign in as the financial officer, open **Funding request** and press **Draft next year's request**. It runs free
+scripted agents unless the server was started with `AGENT_ENABLED=1` and an `ANTHROPIC_API_KEY`. Live runs cost money and are capped by
+`TEAM_RUN_CAP_USD` (default 2) and `AGENT_DAILY_CAP_USD` (default 5). To use another funder, set `BUDGET_POLICY` to a pack in `policies/` and
+`BUDGET_HANDBOOK` to a private Markdown handbook.
 
 The agent endpoint is off unless `AGENT_ENABLED=1` and has run and daily dollar caps. Score the agent with
 `.venv/bin/python -m evals.run_eval --iterate` ($0) or `--model live --estimate` (no spend). Keys will go in a git-ignored `.env` or come from `ant auth login`.
@@ -60,10 +66,11 @@ The agent endpoint is off unless `AGENT_ENABLED=1` and has run and daily dollar 
 | `budget_app/web/index.html` | the whole UI: plain JS, no framework, never uses innerHTML |
 | `scripts/seed_demo.py` | demo DB with two clubs (the second exists to prove scoping) |
 | `budget_app/queue.py` | proposals and the three-step approval; applying is plain code |
-| `budget_app/agent.py` | tool-use loop, read-only tools, proposal tools, code-side verification, spend caps |
+| `budget_app/agent.py` | the LangChain agent loop every agent shares, `Guard` (caps, checks, trace), and the categorizer's tools |
 | `budget_app/budgeter.py` | the Accountant, Policy and Skeptic agents, their tools, and what code checks |
 | `budget_app/retrieval.py` | rule search: chunking, embeddings in ChromaDB, BM25, fusion |
 | `budget_app/research.py` | the Researcher agent and the checks on every citation |
+| `budget_app/drafting.py` | runs the graph in the background for the web page; continues after a crash |
 | `budget_app/graph.py` | the LangGraph workflow: order, loops, checkpoints, human approval |
 | `scripts/rag_demo.py` | run the whole team on an invented club, then approve the draft yourself |
 | `evals/` | labeled eval set (dev/test split), scripted baselines, scorer, `LOG.md`, `runs.jsonl` |
@@ -113,7 +120,7 @@ will be cut; then the Accountant gets one revision pass. Code decides everything
 - Skeptic objections of verified types (`precedent_unfunded`, `exceeds_precedent`, `account_unfunded`) are stored only
   if code confirms them against the funder's real past decisions. Everything else the models write is shown as unverified.
 - Drafts are append-only (revisions and drops are new rows) and are never applied to anything.
-- Tests: 577 pass, including 200 hostile-model runs against the categorizer, 150 against the budget agents and 60 against the Researcher. `scripts/mutation_check.py` breaks a safety check on purpose, one line at a time, and confirms the tests fail: 61 of 62 caught across the categorizer, rule checker, budget agents, rule search, Researcher, graph and anonymizer. The one survivor is a provably equivalent mutant (a redundant older check kept as a second guard). The tool refuses to run on uncommitted files and always restores them.
+- Tests: 587 pass, including 200 hostile-model runs against the categorizer, 150 against the budget agents and 60 against the Researcher. `scripts/mutation_check.py` breaks a safety check on purpose, one line at a time, and confirms the tests fail: 68 of 69 caught across the categorizer, agent loop, rule checker, budget agents, rule search, web drafts, Researcher, graph and anonymizer. The one survivor is a provably equivalent mutant (a redundant older check kept as a second guard). The tool refuses to run on uncommitted files and always restores them.
 - Evidence of quality: see `evals/BUDGET_LOG.md`. The $0 results use scripted stand-ins and a funder I invented, so
   they prove the machinery, not accuracy. One live run on one synthetic club (2026-12-21, $0.48) passed every check except the Skeptic's objection precision, which rested on only 2 objections; see the log.
 
@@ -138,6 +145,11 @@ flowchart LR
     R -- after a revision --> F
     F --> H{{Person approves<br/>or rejects}}
 ```
+
+**What LangChain does here.** `create_agent` runs each agent's loop, `BaseChatModel` lets a scripted stand-in or another provider's model take
+Claude's place, and its Chroma store holds the embeddings. Our rules sit around it in one middleware class, `Guard`: spend and turn limits, the
+trace, and sending every tool call through the checks. LangChain can send traces to LangSmith; that is off unless you set its environment
+variables, and turning it on would send club data to an outside service.
 
 **Rule search** (`retrieval.py`). The funder's coded rules, its handbook (one chunk per section) and the club's own past lines are
 indexed. A search first filters by funder account and club, then ranks by meaning (local embeddings, ChromaDB) and by words (BM25), and

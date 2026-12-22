@@ -32,8 +32,8 @@ usd = lambda c: f"${c / 100:,.2f}"
 
 def models(live: bool):
     if live:
-        from budget_app.agent import AnthropicModel
-        return AnthropicModel(), AnthropicModel(), AnthropicModel()
+        from budget_app.agent import anthropic_chat_model
+        return anthropic_chat_model(), anthropic_chat_model(), anthropic_chat_model()
     from evals.scripted_budget import Accountant, PolicyAgent, Skeptic
     return Accountant("history"), PolicyAgent(), Skeptic()
 

@@ -12,7 +12,7 @@
   header h1 { font-size:16px; margin:0; }
   header .who { margin-left:auto; color:var(--mute); }
   main { max-width:1000px; margin:24px auto; padding:0 24px; }
-  nav { display:flex; gap:4px; margin-bottom:16px; }
+  nav { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:16px; }
   nav button { border:1px solid var(--line); background:var(--card); padding:6px 14px; border-radius:6px; cursor:pointer; font:inherit; }
   nav button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
   .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:16px; }
@@ -36,6 +36,20 @@
   .tag { font-size:11px; padding:1px 6px; border-radius:10px; background:var(--line); color:var(--mute); }
   .tag.warn { background:#fff1d6; color:#8a5a00; }
   a.link { color:var(--accent); cursor:pointer; text-decoration:underline; }
+  .steps { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .step { border:1px solid var(--line); border-radius:6px; padding:6px 10px; color:var(--mute); }
+  .step.done { border-color:var(--green); color:var(--ink); }
+  .step.now { border-color:var(--accent); color:var(--ink); font-weight:600; }
+  .step.bad { border-color:var(--red); color:var(--red); }
+  .line { border-top:1px solid var(--line); padding:14px 0; }
+  .line .top { display:flex; justify-content:space-between; gap:16px; font-weight:600; }
+  blockquote { margin:8px 0; padding:6px 12px; border-left:3px solid var(--accent); background:var(--bg); }
+  details { margin-top:6px; } summary { cursor:pointer; color:var(--mute); }
+  details p { margin:6px 0; }
+  .tag.bad { background:#fdecea; color:var(--red); }
+  .tag.ok { background:#e6f4ea; color:var(--green); }
+  button.main { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:focus-visible, a:focus-visible, summary:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
   #login { max-width:480px; margin:80px auto; }
   #login input { width:100%; margin:8px 0; }
 </style>
@@ -58,7 +72,7 @@ const h = (tag, attrs = {}, ...kids) => {
 };
 const usd = c => (c < 0 ? "-" : "") + "$" + (Math.abs(c) / 100).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const state = { token: localStorage.getItem("token"), me: null, meta: null, tab: "budget", semester: null,
-                filter: { category: "", uncategorized: false }, msg: null };
+                filter: { category: "", uncategorized: false }, msg: null, draft: null };
 
 async function api(path, opts = {}) {
   const res = await fetch("/api" + path, { ...opts,
@@ -212,6 +226,100 @@ async function approvalsView() {
         : h("p", { class: "mute" }, "No runs yet."))];
 }
 
+// ---- the AI team ----
+const STATES = { working: ["Agents working", "warn"], interrupted: ["Interrupted", "bad"], ready_for_review: ["Ready for your review", "warn"],
+  needs_attention: ["Needs attention", "bad"], incomplete: ["Incomplete", "bad"], approved: ["Approved", "ok"], rejected: ["Rejected", ""] };
+const stateTag = s => h("span", { class: "tag " + (STATES[s]?.[1] ?? "") }, STATES[s]?.[0] ?? s);
+const AGENTS = { accountant: ["Accountant", "drafts lines"], researcher: ["Researcher", "finds and quotes rules"],
+  policy: ["Policy", "rates each line"], skeptic: ["Skeptic", "looks for problems"] };
+let poll = null;
+
+function stepsView(d) {
+  // One box per agent run, in the order they really ran, so a retry or a revision shows up as an extra box.
+  const seen = {};
+  const boxes = d.runs.map(r => {
+    seen[r.agent] = (seen[r.agent] || 0) + 1;
+    const again = seen[r.agent] > 1 ? (r.agent === "accountant" ? " (revision)" : " (again)") : "";
+    const cls = r.status === "running" ? (d.state === "working" ? "now" : "bad") : r.status === "done" ? "done" : "bad";
+    return h("div", { class: "step " + cls, title: r.model }, (r.status === "done" ? "✓ " : "") + (AGENTS[r.agent]?.[0] ?? r.agent) + again,
+      h("div", { class: "mute" }, r.status === "done" || r.status === "running" ? AGENTS[r.agent]?.[1] ?? "" : r.status.replaceAll("_", " ")));
+  });
+  boxes.push(h("div", { class: "step " + (d.review ? "done" : ["working", "interrupted"].includes(d.state) ? "" : "now") }, d.review ? "✓ You" : "You",
+    h("div", { class: "mute" }, "approve or reject")));
+  return h("div", { class: "steps" }, boxes);
+}
+
+function lineView(l) {
+  const say = { assessment: "Policy", objection: "Skeptic objected", no_objection: "Skeptic found nothing wrong", revision: "Accountant changed this" };
+  const all = l.notes.filter(n => n.author === "code" && n.kind === "finding");
+  const mark = n => h("span", { class: "tag " + (n.severity === "document" ? "" : "warn") }, n.severity === "document" ? "Paperwork" : "Check");
+  const quoted = c => all.find(n => n.text === c.quote);                         // same rule: tag the quote, don't print it twice
+  const checks = all.filter(n => !l.citations.some(c => c.quote === n.text));
+  const talk = l.notes.filter(n => say[n.kind]);
+  const likely = l.notes.findLast(n => n.kind === "assessment")?.data.likelihood;
+  const objections = l.notes.filter(n => n.kind === "objection").length;
+  return h("div", { class: "line" },
+    h("div", { class: "top" }, h("span", {}, l.description), h("span", {}, usd(l.amount_cents))),
+    h("div", { class: "mute" }, `${l.account} ${l.account_name} · ${l.event} `, likely ? h("span", { class: "tag" }, "chance of funding: " + likely) : null, " ",
+      objections ? h("span", { class: "tag warn" }, objections + (objections > 1 ? " objections" : " objection")) : null),
+    l.citations.map(c => h("blockquote", {}, c.quote, h("div", { class: "mute" }, c.source, " ", quoted(c) ? mark(quoted(c)) : null))),
+    l.no_rule_found ? h("p", {}, h("span", { class: "tag warn" }, "No rule found"), " Ask the funder before submitting this line.") : null,
+    checks.map(n => h("div", {}, mark(n), " ", n.text)),
+    h("details", {}, h("summary", {}, "What the agents said (not checked by code)"),
+      l.reason_unverified ? h("p", {}, h("b", {}, "Accountant: "), l.reason_unverified) : null,
+      l.citations.map(c => h("p", {}, h("b", {}, "Researcher: "), c.why_unverified)),
+      talk.map(n => h("p", {}, h("b", {}, say[n.kind] + (n.kind === "objection" && n.verified ? " (backed by past decisions)" : "") + ": "), n.text))));
+}
+
+async function draftsView() {
+  const all = await api("/drafts"), w = state.me.can_write;
+  if (!all.drafts.some(d => d.id === state.draft)) state.draft = all.drafts[0]?.id ?? null;
+  const d = state.draft ? await api("/drafts/" + state.draft) : null;
+  if (all.drafts.some(x => x.state === "working")) poll = setTimeout(() => { if (state.tab === "drafts") render(); }, 1500);
+  const busy = all.drafts.some(x => x.state === "working");
+  const go = (path, body, text) => attempt(async () => { const r = await api(path, { method: "POST", body }); if (r.id) state.draft = r.id; if (text) say(text); else { state.msg = null; render(); } });
+  const cycle = h("input", { placeholder: "2026-2027", "aria-label": "Year of the application", style: "width:110px" });
+  const file = h("input", { type: "file", accept: ".csv", "aria-label": "Past application CSV" });
+  const top = h("div", { class: "card" },
+    h("div", { class: "row" },
+      w ? h("button", { class: "act main", disabled: busy || !all.last_application, onclick: () => {
+        if (!all.live || confirm("This uses a paid AI model. Start the draft?")) { say("Starting the agents. The first run can take a minute to load the search model."); go("/drafts", undefined, null); } } }, "Draft next year's request") : null,
+      all.drafts.length > 1 ? h("select", { "aria-label": "Choose a draft", onchange: e => { state.draft = +e.target.value; state.msg = null; render(); } },
+        all.drafts.map(x => h("option", { value: x.id, selected: x.id === state.draft }, `Draft ${x.id} · ${STATES[x.state]?.[0] ?? x.state}`))) : null),
+    h("div", { class: "mute" }, all.last_application ? `Based on the ${all.last_application.cycle} application (${usd(all.last_application.award_cents)} awarded) and the rules of: ${all.funder}.`
+      : "Import a past application to begin. The agents work from what the funder decided last time."),
+    all.live ? h("div", { class: "mute" }, `Live model: ${all.model}. Each draft costs money, up to the server's cap.`)
+      : h("div", { class: "mute" }, "Practice mode: free scripted agents that follow fixed steps. They show how the team works, not how good its judgement is."),
+    w ? h("details", {}, h("summary", {}, "Import a past application"),
+      h("p", { class: "mute" }, "A CSV with the columns Account, Line Description, Event Name, Requested Amount and Approved Amount."),
+      h("div", { class: "row" }, cycle, file, h("button", { class: "act", onclick: () => attempt(async () => {
+        if (!/^\d{4}-\d{4}$/.test(cycle.value.trim())) throw new Error("enter the application's year like 2026-2027");
+        if (!file.files[0]) throw new Error("choose a CSV file first");
+        const r = await api("/applications/import", { method: "POST", body: { cycle: cycle.value.trim(), csv_text: await file.files[0].text() } });
+        say(`Imported ${r.added} lines, skipped ${r.duplicates} duplicates` + (r.errors.length ? `, ${r.errors.length} bad rows: ${r.errors.slice(0, 3).join("; ")}` : "."), r.errors.length > 0); }) }, "Import"))) : null);
+  if (!d) return top;
+  const waiting = ["ready_for_review", "needs_attention", "incomplete"].includes(d.state);
+  const note = h("input", { placeholder: "Note (optional)", maxlength: 300, "aria-label": "Review note" });
+  const review = decision => go(`/drafts/${d.id}/review`, { decision, note: note.value }, decision === "approve" ? "Draft approved. Nothing has been submitted to the funder." : "Draft rejected.");
+  return [top, h("div", { class: "card" },
+    h("div", { class: "row" }, h("h3", { style: "margin:0" }, `Draft ${d.id}: ${d.cycle} request`), stateTag(d.state), d.practice ? h("span", { class: "tag" }, "practice agents") : null),
+    stepsView(d),
+    d.state === "interrupted" ? h("p", {}, "The agents stopped partway. Finished steps are saved; the server log says what went wrong. ",
+      w ? h("button", { class: "act", onclick: () => go(`/drafts/${d.id}/continue`, undefined, null) }, "Continue") : null) : null,
+    h("p", {}, h("b", {}, usd(d.total_cents)), d.ceiling_cents != null ? ` of the ${usd(d.ceiling_cents)} this funder allows` : "",
+      h("span", { class: "mute" }, ` · ${d.lines.length} lines · agents cost $${d.runs.reduce((a, r) => a + r.cost_usd, 0).toFixed(2)}`)),
+    d.lines.map(lineView),
+    d.dropped.length ? h("details", {}, h("summary", {}, `${d.dropped.length} dropped during revision`), d.dropped.map(x => h("p", {}, `${x.description} (${usd(x.amount_cents)}): ${x.reason_unverified}`))) : null,
+    d.review ? h("p", {}, `${d.review.decision === "approve" ? "Approved" : "Rejected"} by ${d.review.reviewer}` + (d.review.note ? `: ${d.review.note}` : ".")) : null,
+    waiting && w ? [h("p", { class: "mute" }, d.state === "ready_for_review" ? "Every quote is word for word from its source. Check that each one is really about its line, then decide."
+        : "Some checks didn't pass, so this draft can't be approved. Look for the lines marked Check."),
+      h("div", { class: "row" }, note, d.state === "ready_for_review" ? h("button", { class: "act main", onclick: () => review("approve") }, "Approve") : null,
+        h("button", { class: "act", onclick: () => review("reject") }, "Reject"))] : null,
+    d.state === "approved" ? h("button", { class: "act", onclick: () => attempt(async () => {
+      const r = await api(`/drafts/${d.id}/export`), a = h("a", { href: URL.createObjectURL(new Blob([r.csv], { type: "text/csv" })), download: r.filename });
+      a.click(); URL.revokeObjectURL(a.href); }) }, "Download as CSV") : null)];
+}
+
 async function eventsView() {
   const ev = await api("/events-summary"), names = Object.keys(ev);
   return h("div", { class: "card" }, h("h3", {}, "Spend per event"),
@@ -221,10 +329,11 @@ async function eventsView() {
 }
 
 async function render() {
+  clearTimeout(poll);
   const app = document.getElementById("app");
   if (!state.token) { app.replaceChildren(loginView()); return; }
   if (!state.me) { return attempt(load); }
-  const views = { budget: budgetView, txns: txnView, approvals: approvalsView, events: eventsView };
+  const views = { budget: budgetView, txns: txnView, approvals: approvalsView, events: eventsView, drafts: draftsView };
   let body;
   try { body = await views[state.tab](); } catch (e) { body = h("div", { class: "msg err" }, e.message); }
   const sem = h("select", { onchange: e => { state.semester = e.target.value; render(); } },
@@ -234,7 +343,7 @@ async function render() {
     h("header", {}, h("h1", {}, state.me.account_name), sem,
       h("span", { class: "who" }, `${state.me.name} (${state.me.role.replace("_", " ")}${state.me.can_write ? "" : ", read-only"})`),
       h("button", { class: "act", onclick: () => { localStorage.removeItem("token"); state.token = null; state.me = null; render(); } }, "Sign out")),
-    h("main", {}, h("nav", {}, tab("budget", "Budget vs actual"), tab("txns", "Transactions"), tab("approvals", "Approvals"), tab("events", "Events")),
+    h("main", {}, h("nav", {}, tab("budget", "Budget vs actual"), tab("txns", "Transactions"), tab("drafts", "Funding request"), tab("approvals", "Approvals"), tab("events", "Events")),
       state.msg ? h("div", { class: "msg" + (state.msg.err ? " err" : "") }, state.msg.text) : null, body));
 }
 render();
