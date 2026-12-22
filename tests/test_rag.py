@@ -91,6 +91,7 @@ def test_citation_needs_a_retrieved_source_the_right_account_and_an_exact_quote(
     assert conn.execute("SELECT COUNT(*) FROM rule_citations").fetchone()[0] == 0
     assert cite()[1] is False
     assert "already cited" in cite()[0]["error"]
+    assert set(coverage_gaps(conn, d, POLICY)[0]["uncited_rules"]) == {"rule:meal_cap", "rule:open_events"}   # one citation isn't enough
     with pytest.raises(Exception, match="append-only"):
         conn.execute("UPDATE rule_citations SET quote='x'")
 
@@ -189,14 +190,15 @@ def test_research_is_retried_once_then_a_human_is_told_and_approval_is_refused()
 
 
 class Reviser(Accountant):
-    """Shaves a dollar off the first line in the revision pass, which creates a new, uncited version of it."""
+    """Shaves a dollar off the equipment line in the revision pass, which creates a new, uncited version of it."""
 
     def _revise(self, messages):
         if len(messages) == 1:
             return ModelTurn("tool_use", [ToolCall("l", "list_draft_lines", {})], raw_content=[{"type": "text", "text": "x"}])
         if len(messages) == 3:
             import json
-            ln = json.loads(messages[-1]["content"][0]["content"])["lines"][0]
+            ln = json.loads(messages[-1]["content"][0]["content"])["lines"]
+            ln = next(x for x in ln if x["account"] == "2955")
             return ModelTurn("tool_use", [ToolCall("r", "revise_line", {"line_id": ln["line_id"], "amount_cents": ln["amount_cents"] - 100,
                                                                       "rationale": "r"})], raw_content=[{"type": "text", "text": "x"}])
         return ModelTurn("end_turn", raw_content=[])
@@ -216,7 +218,8 @@ def test_a_revised_line_is_researched_again():
     t = team(conn, club, accountant=Reviser("history"), skeptic=Objector())
     d = start(build_graph(t), t, club, "2027-2028", prior)
     order = runs(conn, d)
-    assert order.count("accountant") == 2 and order[-1] == "researcher" and order.count("policy") == 1
+    assert order.count("accountant") == 2 and order.count("policy") == 1
+    assert order[-2:] == ["researcher", "researcher"]          # the new version gets a retry of its own, not the leftovers of the first
     assert coverage_gaps(conn, d, POLICY) == [] and status(conn, d) == "ready_for_review"
 
 

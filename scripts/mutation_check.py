@@ -44,7 +44,8 @@ POLICY = [
     ("unknown account allowed", "if code not in policy.accounts:", "if False:"),
     ("growth cap ignored", "prior_award_cents * (100 + g.max_yoy_increase_pct) // 100", "prior_award_cents * 100 // 100"),
     ("justification ignored", "if increase_justification.strip():", "if False:"),
-    ("document threshold ignored", "if r.min_amount_cents is not None and line.amount_cents < r.min_amount_cents:", "if False:"),
+    ("document threshold ignored", "if r.min_amount_cents is not None and line.amount_cents < r.min_amount_cents:\n                continue\n            if r.pattern",
+     "if False:\n                continue\n            if r.pattern"),
     ("text rules ignore the description", 'text = f"{line.description} {line.event}".lower()', "text = ''"),
 ]
 BUDGETER = [
@@ -97,7 +98,7 @@ RESEARCH = [
 ]
 GRAPH = [
     ("research never retried", 'if state["research_rounds"] < MAX_RESEARCH_ROUNDS and', "if False and"),
-    ("revised lines not researched again", '"revised": True, "research_rounds": 0}', '"revised": True, "research_rounds": 9}\n        # '),
+    ("no research retry after a revision", '"revised": True, "research_rounds": 0}', '"revised": True, "research_rounds": 9}'),
     ("uncited draft still marked ready", 'if gaps and res.status == "ready_for_review":', "if False:"),
     ("failed draft can be approved", 'if decision == "approve" and status != "ready_for_review":', "if False:"),
     ("anonymous approval", "if not reviewer.strip():", "if False:"),
